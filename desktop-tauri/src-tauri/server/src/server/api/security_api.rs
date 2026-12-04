@@ -20,6 +20,8 @@ pub struct LogsQuery {
     pub search: Option<String>,
     #[serde(default)]
     pub blocked_only: bool,
+    #[serde(default)]
+    pub external_only: bool,
 }
 
 fn default_limit() -> usize {
@@ -70,7 +72,13 @@ pub async fn get_status() -> impl IntoResponse {
 
 pub async fn get_logs(Query(q): Query<LogsQuery>) -> impl IntoResponse {
     let limit = q.limit.clamp(1, 500);
-    match security_store::get_ip_access_logs(limit, q.offset, q.search.as_deref(), q.blocked_only) {
+    match security_store::get_ip_access_logs(
+        limit,
+        q.offset,
+        q.search.as_deref(),
+        q.blocked_only,
+        q.external_only,
+    ) {
         Ok((logs, total)) => Json(json!({ "logs": logs, "total": total })).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }

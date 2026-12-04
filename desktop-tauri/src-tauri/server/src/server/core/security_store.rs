@@ -483,6 +483,7 @@ pub fn get_ip_access_logs(
     offset: usize,
     search: Option<&str>,
     blocked_only: bool,
+    external_only: bool,
 ) -> Result<(Vec<IpAccessLog>, i64), String> {
     let Some(db) = current_db() else {
         return Ok((Vec::new(), 0));
@@ -494,6 +495,9 @@ pub fn get_ip_access_logs(
 
         if blocked_only {
             conditions.push("is_blocked = 1".to_string());
+        }
+        if external_only {
+            conditions.push("ip NOT IN ('127.0.0.1', '::1', 'localhost')".to_string());
         }
         if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
             let pattern = format!("%{}%", q);

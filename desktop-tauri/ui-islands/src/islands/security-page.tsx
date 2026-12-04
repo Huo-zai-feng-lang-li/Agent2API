@@ -165,6 +165,7 @@ function SecurityApp() {
   const [logsTotal, setLogsTotal] = React.useState(0)
   const [searchIp, setSearchIp] = React.useState('')
   const [blockedOnly, setBlockedOnly] = React.useState(false)
+  const [externalOnly, setExternalOnly] = React.useState(true)
 
   const [blacklist, setBlacklist] = React.useState<IpBlacklistEntry[]>([])
   const [whitelist, setWhitelist] = React.useState<IpWhitelistEntry[]>([])
@@ -201,6 +202,7 @@ function SecurityApp() {
       const params = new URLSearchParams({ limit: '100', offset: '0' })
       if (searchIp.trim()) params.set('search', searchIp.trim())
       if (blockedOnly) params.set('blockedOnly', 'true')
+      if (externalOnly) params.set('externalOnly', 'true')
 
       const [st, logRes, bl, wl] = await Promise.all([
         securityFetch<SecurityStatusResp>('/api/security/status'),
@@ -221,7 +223,7 @@ function SecurityApp() {
     } finally {
       setLoading(false)
     }
-  }, [searchIp, blockedOnly])
+  }, [searchIp, blockedOnly, externalOnly])
 
   React.useEffect(() => {
     void loadAll()
@@ -479,6 +481,10 @@ function SecurityApp() {
               <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--ink-2)]'>
                 <Switch checked={blockedOnly} onCheckedChange={(v: boolean) => setBlockedOnly(Boolean(v))} />
                 <span>{t('仅看拦截')}</span>
+              </label>
+              <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--ink-2)]'>
+                <Switch checked={externalOnly} onCheckedChange={(v: boolean) => setExternalOnly(Boolean(v))} />
+                <span>{t('仅看外网 (隐藏 127)')}</span>
               </label>
               <Button size='sm' variant='secondary' onClick={() => void loadAll()}>
                 {t('查询')}
