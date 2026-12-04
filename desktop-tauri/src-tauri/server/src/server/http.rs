@@ -858,6 +858,43 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/notifications",
             get(api::notifications::get_notifications).put(api::notifications::put_notifications),
         )
+        // ── 安全监控（IP 访问日志、黑白名单、GeoIP）与 Cloudflare 隧道 ──
+        .route("/api/security/status", get(api::security_api::get_status))
+        .route(
+            "/api/security/logs",
+            get(api::security_api::get_logs).delete(api::security_api::clear_logs),
+        )
+        .route("/api/security/stats", get(api::security_api::get_stats))
+        .route(
+            "/api/security/blacklist",
+            get(api::security_api::get_blacklist)
+                .post(api::security_api::add_blacklist)
+                .delete(api::security_api::clear_blacklist),
+        )
+        .route(
+            "/api/security/blacklist/{id}",
+            axum::routing::delete(api::security_api::remove_blacklist),
+        )
+        .route(
+            "/api/security/whitelist",
+            get(api::security_api::get_whitelist)
+                .post(api::security_api::add_whitelist)
+                .delete(api::security_api::clear_whitelist),
+        )
+        .route(
+            "/api/security/whitelist/{id}",
+            axum::routing::delete(api::security_api::remove_whitelist),
+        )
+        .route(
+            "/api/security/config",
+            get(api::security_api::get_config).put(api::security_api::save_config),
+        )
+        .route(
+            "/api/security/tunnel",
+            get(api::security_api::get_tunnel).put(api::security_api::save_tunnel),
+        )
+        .route("/api/security/tunnel/start", post(api::security_api::start_tunnel))
+        .route("/api/security/tunnel/stop", post(api::security_api::stop_tunnel))
         .route(
             "/api/notifications/test",
             post(api::notifications::test_notification),
@@ -1049,6 +1086,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // 不压会让远程打开面板等上几十秒（见 compression 模块头）。只挂管理面 ——
         // 网关面的 /v1/* 是 SSE 流，不能在这里压。
         .layer(middleware::from_fn(super::compression::gzip))
+        .layer(middleware::from_fn(ip_security_guard))
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
         .layer(middleware::from_fn(cors))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_SIZE))
@@ -1124,6 +1162,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .layer(middleware::from_fn(require_api_key))
         .with_state(state);
     health.merge(open.merge(guarded))
+        .layer(middleware::from_fn(ip_security_guard))
         // CORS 挂在最外层：预检、404 与错误响应都要带上 CORS 头（同面板路由的口径）。
         // 只在设置里打开「网关跨域访问」后生效 —— 见 cors_gateway 的说明。
         // /health 自己那层无条件 CORS 在内侧，不受这个开关影响（见上面的说明）。
@@ -1134,6 +1173,123 @@ pub fn gateway_router(state: ServerState) -> Router {
         // disable 在合并形态下也压得过面板路由外层的 max —— 扩展是逐层 insert，
         // 内层后写覆盖外层先写。上限交给上游自己表达。
         .layer(axum::extract::DefaultBodyLimit::disable())
+}
+
+fn mask_api_key_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 8 {
+        Some("****".to_string())
+    } else {
+        let prefix: String = chars[..4].iter().collect();
+        let suffix: String = chars[chars.len() - 4..].iter().collect();
+        Some(format!("{}...{}", prefix, suffix))
+    }
+}
+
+fn should_log_security_path(method: &Method, path: &str) -> bool {
+    if *method == Method::OPTIONS || path == "/health" {
+        return false;
+    }
+    if *method == Method::GET && path.starts_with("/api/security/") {
+        return false;
+    }
+    path.starts_with("/v1/")
+        || path.starts_with("/api/")
+        || path.starts_with("/skill/")
+        || path.starts_with("/mcp/")
+        || path.starts_with("/auth/")
+}
+
+async fn ip_security_guard(request: Request, next: Next) -> Response {
+    if request.method() == Method::OPTIONS {
+        return next.run(request).await;
+    }
+
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    if path == "/health" {
+        return next.run(request).await;
+    }
+
+    let cfg = crate::server::core::security_store::current_config();
+    let peer_ip = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let client_ip = crate::server::core::ip_util::extract_client_ip(
+        request.headers(),
+        peer_ip,
+        cfg.trust_proxy_headers,
+    );
+    let user_agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.chars().take(240).collect::<String>());
+    let api_key_masked = mask_api_key_from_headers(request.headers());
+    let is_management_panel =
+        path.starts_with("/api/") && !path.starts_with("/api/web-search");
+
+    match crate::server::core::security_store::check_ip_access(&client_ip, is_management_panel) {
+        crate::server::core::security_store::IpAccessDecision::Block { reason, message } => {
+            crate::server::core::security_store::record_access_async(
+                crate::server::core::security_store::NewIpAccessLog {
+                    ip: client_ip.clone(),
+                    timestamp: chrono::Utc::now().timestamp(),
+                    method: method.as_str().to_string(),
+                    path,
+                    status: 403,
+                    duration_ms: 0,
+                    user_agent,
+                    api_key_masked,
+                    is_blocked: true,
+                    block_reason: Some(reason),
+                },
+            );
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({
+                    "error": {
+                        "message": message,
+                        "type": "ip_blocked",
+                        "ip": client_ip
+                    }
+                })),
+            )
+                .into_response()
+        }
+        crate::server::core::security_store::IpAccessDecision::Allow => {
+            let started = std::time::Instant::now();
+            let log_this = should_log_security_path(&method, &path);
+            let response = next.run(request).await;
+            if log_this {
+                let status = response.status().as_u16() as i32;
+                let duration_ms = started.elapsed().as_millis() as i64;
+                crate::server::core::security_store::record_access_async(
+                    crate::server::core::security_store::NewIpAccessLog {
+                        ip: client_ip,
+                        timestamp: chrono::Utc::now().timestamp(),
+                        method: method.as_str().to_string(),
+                        path,
+                        status,
+                        duration_ms,
+                        user_agent,
+                        api_key_masked,
+                        is_blocked: false,
+                        block_reason: None,
+                    },
+                );
+            }
+            response
+        }
+    }
 }
 
 /// 未匹配路由：文案照抄 Node 版 `Not found: <METHOD> <path>`。
@@ -1653,5 +1809,163 @@ mod cors_tests {
             headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
             CORS_HEADERS
         );
+    }
+
+    #[test]
+    fn security_http_e2e_guard_and_api() {
+        crate::test_support::isolated(concat!(module_path!(), "::security_http_e2e_guard_and_api"), || {
+            crate::test_support::runtime().block_on(security_http_e2e_cases());
+        });
+    }
+
+    async fn security_http_e2e_cases() {
+        use axum::body::to_bytes;
+        use axum::routing::{delete, get, post, put};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = crate::server::db::Db::open(&dir.path().join("sec.db")).expect("db open");
+        crate::server::core::security_store::install(Some(db.clone()));
+        crate::server::core::cf_tunnel::install(Some(db), 13065);
+
+        let app = axum::Router::<()>::new()
+            .route("/v1/ping", get(|| async { "pong" }))
+            .route("/api/security/status", get(crate::server::api::security_api::get_status))
+            .route("/api/security/config", get(crate::server::api::security_api::get_config))
+            .route("/api/security/config", put(crate::server::api::security_api::save_config))
+            .route("/api/security/blacklist", get(crate::server::api::security_api::get_blacklist))
+            .route("/api/security/blacklist", post(crate::server::api::security_api::add_blacklist))
+            .route("/api/security/blacklist/{id}", delete(crate::server::api::security_api::remove_blacklist))
+            .route("/api/security/whitelist", get(crate::server::api::security_api::get_whitelist))
+            .route("/api/security/whitelist", post(crate::server::api::security_api::add_whitelist))
+            .route("/api/security/tunnel", get(crate::server::api::security_api::get_tunnel))
+            .route("/api/security/tunnel", put(crate::server::api::security_api::save_tunnel))
+            .layer(middleware::from_fn(ip_security_guard));
+
+        // 1. Clean IP should pass
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/ping")
+                    .header("x-forwarded-for", "203.0.113.50")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+
+        // 2. Add CIDR to blacklist via API
+        let add_bl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/security/blacklist")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"ipPattern":"203.0.113.0/24","reason":"e2e ban"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add_bl.status(), StatusCode::CREATED);
+        let bl_body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(add_bl.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        let entry_id = bl_body["entry"]["id"].as_str().unwrap().to_string();
+
+        // 3. IP in CIDR is now blocked with 403 + ip_blocked (via loopback cloudflared proxy)
+        let mut req_blocked = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/ping")
+            .header("x-forwarded-for", "203.0.113.50")
+            .body(Body::empty())
+            .unwrap();
+        req_blocked
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                12345,
+            ))));
+        let blocked = app.clone().oneshot(req_blocked).await.unwrap();
+        assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+        let blocked_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(blocked.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(blocked_json["error"]["type"], "ip_blocked");
+
+        // 3b. Direct client in blacklist CANNOT spoof X-Forwarded-For: 127.0.0.1 to bypass
+        let mut req_spoof = Request::builder()
+            .method(Method::GET)
+            .uri("/v1/ping")
+            .header("x-forwarded-for", "127.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+        req_spoof
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [203, 0, 113, 50],
+                54321,
+            ))));
+        let spoof_resp = app.clone().oneshot(req_spoof).await.unwrap();
+        assert_eq!(spoof_resp.status(), StatusCode::FORBIDDEN);
+
+        // 4. Remove blacklist entry -> IP allowed again
+        let rm_bl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/security/blacklist/{entry_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rm_bl.status(), StatusCode::OK);
+        let unblocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/ping")
+                    .header("x-forwarded-for", "203.0.113.50")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unblocked.status(), StatusCode::OK);
+
+        // 5. Tunnel config roundtrip
+        let save_tunnel = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/security/tunnel")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"autoStart":false,"mode":"token","customDomain":"agent2api.ai95.indevs.in"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save_tunnel.status(), StatusCode::OK);
+        let get_tunnel = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/security/tunnel")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_tunnel.status(), StatusCode::OK);
+        let tunnel_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(get_tunnel.into_body(), 1024 * 64).await.unwrap()).unwrap();
+        assert_eq!(tunnel_json["config"]["customDomain"], "agent2api.ai95.indevs.in");
     }
 }

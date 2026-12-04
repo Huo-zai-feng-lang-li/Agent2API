@@ -456,6 +456,7 @@ async fn coordinate(shared: Arc<Shared>, mut guard: CoordinatorGuard) {
     shared.spawn_plugins(deadline);
     // 保留已有签到停止动作，不增加普通调度或原生会话清理的范围。
     core::auto_checkin::stop_global();
+    core::cf_tunnel::stop_global().await;
     shared.maybe_flush();
     let mut listener_joins_checked = false;
     loop {

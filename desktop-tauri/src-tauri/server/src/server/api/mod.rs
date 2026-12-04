@@ -195,6 +195,7 @@ pub mod routing_trace;
 pub mod routing_workspace;
 pub mod sanitize;
 pub mod scheduled_tasks;
+pub mod security_api;
 pub mod task_jobs;
 pub mod task_plugins;
 pub mod session;

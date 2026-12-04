@@ -403,6 +403,8 @@ impl ServerState {
         // 由 usage_query 的心跳循环驱动（见 limiter 模块头）。
         core::limiter::install(db.clone());
         core::key_usage::install(db.clone());
+        core::security_store::install(db.clone());
+        core::cf_tunnel::install(db.clone(), port);
         // 出网代理池（「网络代理」页维护的命名代理；账号按 id 引用它们）：
         // 与任务状态同为「kv 固定键 + 整份读写」的形态，把同一个 `Db` 传进去。
         // 它不参与启动预热，位置只要求早于任何一次 `/api/proxies/pool*` 请求。
@@ -800,6 +802,10 @@ impl ServerState {
         // 的 `redirect_uri` 由插件自己拼），所以先登记端口再起宿主。
         core::plugin_host::set_loopback_port(port);
         core::plugin_host::spawn_bootstrap(state.store.clone());
+
+        crate::spawn_task(async move {
+            core::cf_tunnel::manager().maybe_autostart(port).await;
+        });
 
         Ok(state)
     }

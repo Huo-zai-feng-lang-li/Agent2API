@@ -218,6 +218,9 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     "scriptPluginIdentities",
     // 本机直连 Agent 采集配置与目录列表（core::local_direct），属于本机配置，不随网关配置保存被清空。
     "localDirectAgents",
+    // IP 安全监控配置与 Cloudflare 隧道配置（core::security_store / core::cf_tunnel），属于本机安全与隧道状态，不随网关配置保存被清空。
+    "securityConfig",
+    "cfTunnelConfig",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。
@@ -366,7 +369,7 @@ pub fn is_reserved(key: &str) -> bool {
 /// 请求日志新增「积分」列读它。与 token 四列刻意不同：这一列**可空 REAL** ——
 /// `NULL` = 这一家没上报（旧行 / 不提供该读数），0 = 确实零消耗；用 0 兜底会
 /// 把「没读到」画成「花了 0 积分」，比缺一列更难排查。
-pub const SCHEMA_VERSION: i64 = 38;
+pub const SCHEMA_VERSION: i64 = 39;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1115,6 +1118,7 @@ fn apply_version(
         36 => local_direct_v36::migrate_local_direct_antigravity(conn),
         37 => conn.execute_batch(include_str!("schema_request_protocol.sql")),
         38 => conn.execute_batch(include_str!("schema_api_key_usage.sql")),
+        39 => conn.execute_batch(include_str!("schema_security.sql")),
         _ => Ok(()),
     }
 }
