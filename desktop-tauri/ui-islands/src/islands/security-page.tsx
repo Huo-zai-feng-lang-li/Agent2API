@@ -444,12 +444,14 @@ function SecurityApp() {
         <Card className='p-3'>
           <div className='text-[11px] text-[var(--ink-3)]'>{t('Cloudflare 隧道')}</div>
           <div className='mt-1 flex items-center gap-2'>
-            <Badge variant={isTunnelActive ? 'success' : 'outline'}>
-              {tunnelStatus?.state === 'running'
-                ? t('运行中')
-                : tunnelStatus?.state === 'starting'
-                  ? t('启动中')
-                  : t('未运行')}
+            <Badge variant={tunnelStatus?.lastError ? 'destructive' : isTunnelActive ? 'success' : 'outline'}>
+              {tunnelStatus?.lastError
+                ? t('连接异常')
+                : tunnelStatus?.state === 'running'
+                  ? t('运行中')
+                  : tunnelStatus?.state === 'starting'
+                    ? t('启动中')
+                    : t('未运行')}
             </Badge>
             {tunnelStatus?.publicUrl ? (
               <span className='truncate text-[11px] text-[var(--ink-2)]' title={tunnelStatus.publicUrl}>
@@ -726,9 +728,11 @@ function SecurityApp() {
             <CardHeader className='mb-3 p-0'>
               <div className='flex items-center justify-between'>
                 <span className='text-[14px] font-semibold'>{t('Cloudflare 隧道 (cloudflared)')}</span>
-                <Badge variant={isTunnelActive ? 'success' : 'outline'}>
+                <Badge variant={tunnelStatus?.lastError ? 'destructive' : isTunnelActive ? 'success' : 'outline'}>
                   {isTunnelActive
-                    ? t('运行中 (PID {pid})', { pid: tunnelStatus?.pid ?? '?' })
+                    ? tunnelStatus?.lastError
+                      ? t('连接异常 (PID {pid})', { pid: tunnelStatus?.pid ?? '?' })
+                      : t('运行中 (PID {pid})', { pid: tunnelStatus?.pid ?? '?' })
                     : t('已停止')}
                 </Badge>
               </div>

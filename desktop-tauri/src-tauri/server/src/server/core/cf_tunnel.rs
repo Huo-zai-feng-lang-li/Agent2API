@@ -423,6 +423,14 @@ where
                 guard.public_url = Some(url);
             }
         }
+        if trimmed.contains("Registered tunnel connection") {
+            guard.last_error = None;
+        } else if trimmed.contains(" ERR ")
+            || trimmed.contains("Unauthorized:")
+            || trimmed.contains("failed to ")
+        {
+            guard.last_error = Some(trimmed.to_string());
+        }
         if guard.logs.len() >= MAX_LOG_LINES {
             guard.logs.pop_front();
         }
