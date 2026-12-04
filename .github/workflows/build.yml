@@ -60,7 +60,7 @@ jobs:
 
       - name: 构建 Windows 服务端 (agent2api-server.exe)
         working-directory: desktop-tauri/src-tauri
-        run: cargo build --release --locked -p agent2api-server --bin agent2api-server
+        run: cargo build --release -p agent2api-server --bin agent2api-server
 
       - name: 整理 Windows 产物
         shell: pwsh
@@ -97,7 +97,7 @@ jobs:
 
       - name: 构建 Linux 服务端
         working-directory: desktop-tauri/src-tauri
-        run: cargo build --release --locked -p agent2api-server --bin agent2api-server
+        run: cargo build --release -p agent2api-server --bin agent2api-server
 
       - name: 打包 Linux 服务端产物
         run: |
