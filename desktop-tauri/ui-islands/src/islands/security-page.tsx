@@ -18,6 +18,16 @@ import {
 import { mountOnPage } from '../island-lazy'
 import { t } from '../i18n'
 
+type IpGeoInfo = {
+  country?: string | null
+  region?: string | null
+  city?: string | null
+  isp?: string | null
+  scene?: string | null
+  riskScore?: string | null
+  riskDetail?: string | null
+}
+
 type IpAccessLog = {
   id: number
   ip: string
@@ -29,6 +39,7 @@ type IpAccessLog = {
   userAgent?: string | null
   apiKeyMasked?: string | null
   country?: string | null
+  geo?: IpGeoInfo | null
   isBlocked: boolean
   blockReason?: string | null
 }
@@ -55,6 +66,8 @@ type TopIpStat = {
   ip: string
   count: number
   blockedCount: number
+  country?: string | null
+  geo?: IpGeoInfo | null
 }
 
 type IpSecurityStats = {
@@ -101,6 +114,76 @@ type SecurityStatusResp = {
   config: SecurityConfig
   stats: IpSecurityStats
   tunnel: CfTunnelStatus
+}
+
+function formatLocationText(country?: string | null, geo?: IpGeoInfo | null): string {
+  const parts: string[] = []
+  for (const raw of [geo?.country, geo?.region, geo?.city]) {
+    const val = raw?.trim()
+    if (val && !parts.includes(val)) {
+      parts.push(val)
+    }
+  }
+  if (parts.length > 0) return parts.join(' · ')
+  return country?.trim() || '—'
+}
+
+function getRiskBadgeStyle(score?: string | null): string {
+  const s = score?.trim()
+  if (s === '极高' || s === '高') {
+    return 'border-[var(--danger-bd)] bg-[var(--danger-soft)] text-[var(--danger)]'
+  }
+  if (s === '中') {
+    return 'border-[var(--warn-bd)] bg-[var(--warn-soft)] text-[var(--warn)]'
+  }
+  return 'border-[var(--ok-bd)] bg-[var(--ok-soft)] text-[var(--ok)]'
+}
+
+function renderGeoPortrait(country?: string | null, geo?: IpGeoInfo | null) {
+  const location = formatLocationText(country, geo)
+  const ispText = [geo?.isp?.trim(), geo?.scene?.trim() ? `(${geo.scene.trim()})` : '']
+    .filter(Boolean)
+    .join(' ')
+  const riskScore = geo?.riskScore?.trim()
+  const riskTags = geo?.riskDetail
+    ? geo.riskDetail
+        .split('、')
+        .map(s => s.trim())
+        .filter(Boolean)
+    : []
+
+  return (
+    <div className='flex min-w-[170px] flex-col gap-1'>
+      <div className='flex flex-wrap items-center gap-1.5'>
+        <span className='text-[12px] font-medium text-[var(--text)]'>{location}</span>
+        {riskScore && (
+          <span
+            className={`inline-flex items-center rounded border px-1.5 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}
+          >
+            {riskScore === '低' || riskScore === '中' || riskScore === '高' || riskScore === '极高'
+              ? t('{level}风险', { level: riskScore })
+              : riskScore}
+          </span>
+        )}
+      </div>
+      {(ispText || riskTags.length > 0) && (
+        <div className='flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-3)]' title={geo?.riskDetail || undefined}>
+          {ispText && <span className='truncate max-w-[200px]'>{ispText}</span>}
+          {riskTags.slice(0, 2).map(tag => (
+            <span
+              key={tag}
+              className='inline-flex items-center rounded border border-[var(--border)] bg-[var(--surface-inset)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-2)]'
+            >
+              {tag}
+            </span>
+          ))}
+          {riskTags.length > 2 && (
+            <span className='text-[10px] text-[var(--text-3)]'>+{riskTags.length - 2}</span>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 type HostWindow = {
@@ -507,7 +590,7 @@ function SecurityApp() {
                   <TableRow>
                     <TableHead>{t('时间')}</TableHead>
                     <TableHead>IP</TableHead>
-                    <TableHead>{t('归属地 (GeoIP)')}</TableHead>
+                    <TableHead>{t('归属地 / 画像')}</TableHead>
                     <TableHead>{t('请求')}</TableHead>
                     <TableHead>{t('状态 / 耗时')}</TableHead>
                     <TableHead>Key</TableHead>
@@ -526,7 +609,7 @@ function SecurityApp() {
                           {row.isBlocked && <Badge variant='destructive'>{t('已拦截')}</Badge>}
                         </div>
                       </TableCell>
-                      <TableCell className='text-[11px] text-[var(--text-2)]'>{row.country || '—'}</TableCell>
+                      <TableCell>{renderGeoPortrait(row.country, row.geo)}</TableCell>
                       <TableCell className='max-w-[260px] truncate font-mono text-[11px]' title={`${row.method} ${row.path}`}>
                         <span className='font-semibold'>{row.method}</span> {row.path}
                       </TableCell>

@@ -97,6 +97,61 @@ impl Default for SecurityConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IpGeoInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk_score: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk_detail: Option<String>,
+}
+
+fn format_geo_location(geo: &IpGeoInfo) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in [&geo.country, &geo.region, &geo.city]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+fn parse_geo_cache_value(raw: &str) -> IpGeoInfo {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(parsed) = serde_json::from_str::<IpGeoInfo>(trimmed) {
+            return parsed;
+        }
+    }
+    IpGeoInfo {
+        country: if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        },
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpAccessLog {
@@ -110,6 +165,8 @@ pub struct IpAccessLog {
     pub user_agent: Option<String>,
     pub api_key_masked: Option<String>,
     pub country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geo: Option<IpGeoInfo>,
     pub is_blocked: bool,
     pub block_reason: Option<String>,
 }
@@ -159,6 +216,8 @@ pub struct IpRankingEntry {
     pub blocked_count: i64,
     pub last_seen: i64,
     pub country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geo: Option<IpGeoInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,7 +244,7 @@ struct SecurityRuntimeCache {
     config: SecurityConfig,
     blacklist: Vec<CachedRule>,
     whitelist: Vec<CachedRule>,
-    geo_cache: HashMap<String, String>,
+    geo_cache: HashMap<String, IpGeoInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -298,12 +357,16 @@ pub fn check_ip_access(ip: &str, is_management_panel: bool) -> IpAccessDecision 
     IpAccessDecision::Allow
 }
 
-pub fn cached_country(ip: &str) -> Option<String> {
+pub fn cached_geo(ip: &str) -> Option<IpGeoInfo> {
     let normalized = normalize_ip_string(ip);
     cache_slot()
         .read()
         .ok()
         .and_then(|c| c.geo_cache.get(&normalized).cloned())
+}
+
+pub fn cached_country(ip: &str) -> Option<String> {
+    cached_geo(ip).and_then(|g| format_geo_location(&g))
 }
 
 /// 异步记录访问日志，并在需要时后台解析 GeoIP（绝不阻塞请求热路径）。
@@ -316,9 +379,14 @@ pub fn record_access_async(entry: NewIpAccessLog) {
     if entry.is_blocked && should_throttle_blocked_log(&ip, entry.timestamp) {
         return;
     }
-    let known_country = cached_country(&ip);
+    let known_geo = cached_geo(&ip);
+    let known_country = known_geo.as_ref().and_then(format_geo_location);
+    let needs_portrait_upgrade = known_geo
+        .as_ref()
+        .map(|g| g.isp.is_none() && g.risk_score.is_none())
+        .unwrap_or(true);
     let should_lookup_geo =
-        cfg.geo_lookup_enabled && known_country.is_none() && !is_loopback_ip(&ip) && !is_private_ip(&ip);
+        cfg.geo_lookup_enabled && needs_portrait_upgrade && !is_loopback_ip(&ip) && !is_private_ip(&ip);
 
     let Some(db) = current_db() else {
         return;
@@ -389,13 +457,13 @@ async fn maybe_lookup_geo_background(ip: String) {
         }
     }
 
-    let country = fetch_geo_from_baidu_or_fallback(&ip).await;
+    let geo_opt = fetch_geo_portrait_or_fallback(&ip).await;
 
     if let Ok(mut inflight) = geo_inflight_slot().write() {
         inflight.remove(&ip);
     }
 
-    let Some(country_str) = country else {
+    let Some(geo) = geo_opt else {
         return;
     };
 
@@ -403,8 +471,11 @@ async fn maybe_lookup_geo_background(ip: String) {
         if cache.geo_cache.len() >= GEO_CACHE_MAX_ENTRIES {
             cache.geo_cache.clear();
         }
-        cache.geo_cache.insert(ip.clone(), country_str.clone());
+        cache.geo_cache.insert(ip.clone(), geo.clone());
     }
+
+    let location_label = format_geo_location(&geo);
+    let geo_json = serde_json::to_string(&geo).unwrap_or_default();
 
     if let Some(db) = current_db() {
         let now = chrono::Utc::now().timestamp();
@@ -413,12 +484,14 @@ async fn maybe_lookup_geo_background(ip: String) {
                 conn.execute(
                     "INSERT INTO ip_geo (ip, geo_info_json, updated_at) VALUES (?1, ?2, ?3)
                      ON CONFLICT(ip) DO UPDATE SET geo_info_json = excluded.geo_info_json, updated_at = excluded.updated_at",
-                    params![ip, country_str, now],
+                    params![ip, geo_json, now],
                 )?;
-                conn.execute(
-                    "UPDATE ip_access_logs SET country = ?1 WHERE ip = ?2 AND (country IS NULL OR country = '')",
-                    params![country_str, ip],
-                )?;
+                if let Some(loc) = location_label {
+                    conn.execute(
+                        "UPDATE ip_access_logs SET country = ?1 WHERE ip = ?2",
+                        params![loc, ip],
+                    )?;
+                }
                 Ok(())
             });
         })
@@ -426,50 +499,120 @@ async fn maybe_lookup_geo_background(ip: String) {
     }
 }
 
-/// 优先使用百度 IP 归属地接口（与 Antigravity-Manager 同款），失败时回退到 ip-api.com。
-async fn fetch_geo_from_baidu_or_fallback(ip: &str) -> Option<String> {
+fn is_meaningful_scene(scene: &str) -> bool {
+    let s = scene.trim();
+    !s.is_empty() && s != "普通" && s != "未知" && s != "--" && s != "-"
+}
+
+/// 优先使用百度安全 IP 画像接口（`qifu.baidu.com`，与 Antigravity-Manager 同款），失败时回退到 ip-api.com。
+async fn fetch_geo_portrait_or_fallback(ip: &str) -> Option<IpGeoInfo> {
+    const BAIDU_QIFU_URL: &str = "https://qifu.baidu.com/api/v1/ip-portrait/brief-info";
+    const BAIDU_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+
     let client = GEO_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     });
 
-    // 1. Baidu opendata API
-    let baidu_url = format!(
-        "https://opendata.baidu.com/api.php?query={}&co=&resource_id=6006&oe=utf8",
-        ip
-    );
-    if let Ok(resp) = client.get(&baidu_url).send().await {
-        if let Ok(json) = resp.json::<serde_json::Value>().await {
-            if let Some(location) = json
-                .get("data")
-                .and_then(|d| d.as_array())
-                .and_then(|arr| arr.first())
-                .and_then(|item| item.get("location"))
-                .and_then(|v| v.as_str())
-            {
-                let trimmed = location.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
+    // 1. 百度安全 IP 画像接口
+    if let Ok(url) = reqwest::Url::parse_with_params(BAIDU_QIFU_URL, &[("ip", ip)]) {
+        if let Ok(resp) = client
+            .get(url)
+            .header("Referer", "https://qifu.baidu.com/")
+            .header("User-Agent", BAIDU_UA)
+            .send()
+            .await
+        {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if json.get("code").and_then(|c| c.as_i64()) == Some(200) {
+                    if let Some(data) = json.get("data").filter(|d| d.is_object()) {
+                        let get_str = |key: &str| -> Option<String> {
+                            data.get(key)
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        };
+                        let country = get_str("country");
+                        let region = get_str("province");
+                        let city = get_str("city");
+                        let isp = get_str("isp");
+                        let scene = get_str("scene").filter(|s| is_meaningful_scene(s));
+                        let risk_score = get_str("risk_score");
+
+                        let mut risk_labels: Vec<String> = Vec::new();
+                        if let Some(cats) = data.get("security_risks").and_then(|v| v.as_object()) {
+                            for items in cats.values().filter_map(|v| v.as_array()) {
+                                for item in items {
+                                    if let Some(subs) =
+                                        item.get("subItems").and_then(|v| v.as_array())
+                                    {
+                                        for sub in subs.iter().filter_map(|v| v.as_str()) {
+                                            let s = sub.trim();
+                                            if !s.is_empty() && !risk_labels.iter().any(|l| l == s)
+                                            {
+                                                risk_labels.push(s.to_string());
+                                            }
+                                        }
+                                    }
+                                    if let Some(lbl) = item.get("label").and_then(|v| v.as_str()) {
+                                        let s = lbl.trim();
+                                        if !s.is_empty() && !risk_labels.iter().any(|l| l == s) {
+                                            risk_labels.push(s.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if country.is_some() || region.is_some() || city.is_some() || isp.is_some()
+                        {
+                            return Some(IpGeoInfo {
+                                country,
+                                region,
+                                city,
+                                isp,
+                                scene,
+                                risk_score,
+                                risk_detail: if risk_labels.is_empty() {
+                                    None
+                                } else {
+                                    Some(risk_labels.join("、"))
+                                },
+                            });
+                        }
+                    }
                 }
             }
         }
     }
 
     // 2. Fallback: ip-api.com
-    let ipapi_url = format!("http://ip-api.com/json/{}?lang=zh-CN&fields=status,country,regionName,city,isp", ip);
+    let ipapi_url = format!(
+        "http://ip-api.com/json/{}?lang=zh-CN&fields=status,country,regionName,city,isp",
+        ip
+    );
     if let Ok(resp) = client.get(&ipapi_url).send().await {
         if let Ok(json) = resp.json::<serde_json::Value>().await {
             if json.get("status").and_then(|s| s.as_str()) == Some("success") {
-                let parts: Vec<&str> = ["country", "regionName", "city"]
-                    .iter()
-                    .filter_map(|k| json.get(*k).and_then(|v| v.as_str()))
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if !parts.is_empty() {
-                    return Some(parts.join(" "));
+                let get_str = |key: &str| -> Option<String> {
+                    json.get(key)
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
+                let geo = IpGeoInfo {
+                    country: get_str("country"),
+                    region: get_str("regionName"),
+                    city: get_str("city"),
+                    isp: get_str("isp"),
+                    ..Default::default()
+                };
+                if geo.country.is_some() || geo.region.is_some() || geo.city.is_some() {
+                    return Some(geo);
                 }
             }
         }
@@ -531,7 +674,7 @@ pub fn get_ip_access_logs(
         bind_values.push(rusqlite::types::Value::Integer(offset as i64));
 
         let mut stmt = conn.prepare(&query_sql)?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(rusqlite::params_from_iter(bind_values.iter()), |row| {
                 Ok(IpAccessLog {
                     id: row.get(0)?,
@@ -544,11 +687,24 @@ pub fn get_ip_access_logs(
                     user_agent: row.get(7)?,
                     api_key_masked: row.get(8)?,
                     country: row.get(9)?,
+                    geo: None,
                     is_blocked: row.get::<_, i32>(10)? != 0,
                     block_reason: row.get(11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+
+        if let Ok(cache) = cache_slot().read() {
+            for row in &mut rows {
+                let norm = normalize_ip_string(&row.ip);
+                if let Some(geo) = cache.geo_cache.get(&norm) {
+                    row.geo = Some(geo.clone());
+                    if row.country.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        row.country = format_geo_location(geo);
+                    }
+                }
+            }
+        }
 
         Ok((rows, total))
     })
@@ -612,7 +768,7 @@ pub fn get_security_stats() -> Result<IpSecurityStats, String> {
              ORDER BY cnt DESC
              LIMIT 10",
         )?;
-        let top_ips = stmt
+        let mut top_ips = stmt
             .query_map([], |row| {
                 Ok(IpRankingEntry {
                     ip: row.get(0)?,
@@ -620,9 +776,22 @@ pub fn get_security_stats() -> Result<IpSecurityStats, String> {
                     blocked_count: row.get(2)?,
                     last_seen: row.get(3)?,
                     country: row.get(4)?,
+                    geo: None,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+
+        if let Ok(cache) = cache_slot().read() {
+            for item in &mut top_ips {
+                let norm = normalize_ip_string(&item.ip);
+                if let Some(geo) = cache.geo_cache.get(&norm) {
+                    item.geo = Some(geo.clone());
+                    if item.country.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        item.country = format_geo_location(geo);
+                    }
+                }
+            }
+        }
 
         Ok(IpSecurityStats {
             total_requests,
@@ -907,15 +1076,17 @@ fn load_active_whitelist_from_db() -> Vec<CachedRule> {
     .unwrap_or_default()
 }
 
-fn load_geo_cache_from_db() -> HashMap<String, String> {
+fn load_geo_cache_from_db() -> HashMap<String, IpGeoInfo> {
     let Some(db) = current_db() else {
         return HashMap::new();
     };
-    db.with(|conn| -> rusqlite::Result<HashMap<String, String>> {
+    db.with(|conn| -> rusqlite::Result<HashMap<String, IpGeoInfo>> {
         let mut stmt = conn.prepare("SELECT ip, geo_info_json FROM ip_geo ORDER BY updated_at DESC LIMIT ?1")?;
         let map = stmt
             .query_map([GEO_CACHE_MAX_ENTRIES as i64], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                let ip: String = row.get(0)?;
+                let raw: String = row.get(1)?;
+                Ok((ip, parse_geo_cache_value(&raw)))
             })?
             .filter_map(|r| r.ok())
             .collect();
