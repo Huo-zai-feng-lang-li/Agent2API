@@ -66,12 +66,14 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
-          $nsisFiles = Get-ChildItem -Path "desktop-tauri/src-tauri/target/release/bundle/nsis" -Filter "*.exe"
+          $nsisFiles = Get-ChildItem -Path "target/release/bundle/nsis","desktop-tauri/src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue
           if (-not $nsisFiles) { throw "未找到 NSIS 安装包产物" }
           foreach ($f in $nsisFiles) {
             Copy-Item $f.FullName -Destination "dist-assets/$($f.Name)"
           }
-          Copy-Item "desktop-tauri/src-tauri/target/release/agent2api-server.exe" -Destination "dist-assets/agent2api-server-windows-x86_64.exe"
+          $srv = @("target/release/agent2api-server.exe", "desktop-tauri/src-tauri/target/release/agent2api-server.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $srv) { throw "未找到 agent2api-server.exe" }
+          Copy-Item $srv -Destination "dist-assets/agent2api-server-windows-x86_64.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -102,7 +104,9 @@ jobs:
       - name: 打包 Linux 服务端产物
         run: |
           mkdir -p dist-assets
-          cp desktop-tauri/src-tauri/target/release/agent2api-server dist-assets/agent2api-server
+          BIN="$(for p in target/release/agent2api-server desktop-tauri/src-tauri/target/release/agent2api-server; do [ -f "$p" ] && echo "$p" && break; done)"
+          [ -n "$BIN" ] || { echo "未找到 agent2api-server"; exit 1; }
+          cp "$BIN" dist-assets/agent2api-server
           tar -czf dist-assets/agent2api-server-linux-x86_64.tar.gz -C dist-assets agent2api-server
           rm dist-assets/agent2api-server
 
