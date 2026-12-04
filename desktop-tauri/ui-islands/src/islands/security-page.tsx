@@ -38,6 +38,7 @@ type IpAccessLog = {
   durationMs: number
   userAgent?: string | null
   apiKeyMasked?: string | null
+  apiKeyName?: string | null
   country?: string | null
   geo?: IpGeoInfo | null
   isBlocked: boolean
@@ -617,8 +618,17 @@ function SecurityApp() {
                         <Badge variant={row.status >= 400 ? 'destructive' : 'outline'}>{row.status}</Badge>
                         <span className='ml-1.5 text-[var(--text-3)]'>{row.durationMs}ms</span>
                       </TableCell>
-                      <TableCell className='font-mono text-[11px] text-[var(--text-3)]'>
-                        {row.apiKeyMasked || '—'}
+                      <TableCell className='text-[11px]'>
+                        {row.apiKeyName ? (
+                          <div className='flex flex-col'>
+                            <span className='font-medium text-[var(--text)]'>{row.apiKeyName}</span>
+                            {row.apiKeyMasked && (
+                              <span className='font-mono text-[10px] text-[var(--text-3)]'>{row.apiKeyMasked}</span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className='font-mono text-[var(--text-3)]'>{row.apiKeyMasked || '—'}</span>
+                        )}
                       </TableCell>
                       <TableCell className='text-right whitespace-nowrap'>
                         <div className='inline-flex gap-1'>

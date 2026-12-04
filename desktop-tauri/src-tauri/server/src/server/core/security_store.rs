@@ -164,6 +164,8 @@ pub struct IpAccessLog {
     pub duration_ms: i64,
     pub user_agent: Option<String>,
     pub api_key_masked: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_name: Option<String>,
     pub country: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub geo: Option<IpGeoInfo>,
@@ -686,6 +688,7 @@ pub fn get_ip_access_logs(
                     duration_ms: row.get(6)?,
                     user_agent: row.get(7)?,
                     api_key_masked: row.get(8)?,
+                    api_key_name: None,
                     country: row.get(9)?,
                     geo: None,
                     is_blocked: row.get::<_, i32>(10)? != 0,
@@ -694,13 +697,49 @@ pub fn get_ip_access_logs(
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut upgrade_ips: Vec<String> = Vec::new();
+        let geo_enabled = current_config().geo_lookup_enabled;
         if let Ok(cache) = cache_slot().read() {
             for row in &mut rows {
                 let norm = normalize_ip_string(&row.ip);
+                let mut needs_upgrade = true;
                 if let Some(geo) = cache.geo_cache.get(&norm) {
                     row.geo = Some(geo.clone());
                     if row.country.as_deref().map(str::trim).unwrap_or("").is_empty() {
                         row.country = format_geo_location(geo);
+                    }
+                    needs_upgrade = geo.isp.is_none() && geo.risk_score.is_none();
+                }
+                if geo_enabled
+                    && needs_upgrade
+                    && upgrade_ips.len() < 10
+                    && !is_loopback_ip(&norm)
+                    && !is_private_ip(&norm)
+                    && !upgrade_ips.contains(&norm)
+                {
+                    upgrade_ips.push(norm);
+                }
+            }
+        }
+
+        if !upgrade_ips.is_empty() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                for ip in upgrade_ips {
+                    handle.spawn(maybe_lookup_geo_background(ip));
+                }
+            }
+        }
+
+        let key_names: Vec<(String, String)> = crate::server::core::api_keys::list()
+            .into_iter()
+            .filter(|k| !k.name.trim().is_empty())
+            .map(|k| (crate::server::core::api_keys::mask(&k.key), k.name.trim().to_string()))
+            .collect();
+        if !key_names.is_empty() {
+            for row in &mut rows {
+                if let Some(masked) = row.api_key_masked.as_deref() {
+                    if let Some((_, name)) = key_names.iter().find(|(m, _)| m == masked) {
+                        row.api_key_name = Some(name.clone());
                     }
                 }
             }
