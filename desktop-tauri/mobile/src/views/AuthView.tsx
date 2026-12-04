@@ -229,13 +229,13 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
   const [error, setError] = useState('')
   const genRef = useRef(0)
 
-  const prepareCaptcha = async () => {
+  const prepareCaptcha = async (preserveError = false) => {
     const mine = ++genRef.current
     const id = serverIdentity()
     setCaptchaState('solving')
     setCaptcha(null)
     setProgress(0)
-    setError('')
+    if (!preserveError) setError('')
     try {
       const status = await fetchPanelStatus()
       if (genRef.current !== mine || serverIdentity() !== id) return
@@ -297,7 +297,7 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
     setBusy(false)
     if ('error' in res) {
       setError(res.error)
-      void prepareCaptcha()
+      void prepareCaptcha(true)
       return
     }
     store.setAuthLost(null)
