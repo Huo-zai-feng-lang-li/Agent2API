@@ -129,7 +129,7 @@ async function securityFetch<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const resp = await fetch(`${base}${path}`, {
     ...init,
-    credentials: 'include',
+    credentials: base ? 'omit' : 'include',
     headers,
   })
   const text = await resp.text()
