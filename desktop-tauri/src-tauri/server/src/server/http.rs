@@ -1267,7 +1267,8 @@ async fn ip_security_guard(request: Request, next: Next) -> Response {
         }
         crate::server::core::security_store::IpAccessDecision::Allow => {
             let started = std::time::Instant::now();
-            let log_this = should_log_security_path(&method, &path);
+            let log_this = should_log_security_path(&method, &path)
+                && !crate::server::core::ip_util::is_loopback_ip(&client_ip);
             let response = next.run(request).await;
             if log_this {
                 let status = response.status().as_u16() as i32;
