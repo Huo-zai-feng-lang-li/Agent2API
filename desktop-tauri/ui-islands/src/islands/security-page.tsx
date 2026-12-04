@@ -408,7 +408,7 @@ function SecurityApp() {
       <div className='flex flex-wrap items-center justify-between gap-3'>
         <div>
           <h2 className='text-[16px] font-semibold tracking-tight'>{t('安全监控与隧道')}</h2>
-          <p className='text-[12px] text-[var(--ink-3)]'>
+          <p className='text-[12px] text-[var(--text-3)]'>
             {t('IP 访问审计、GeoIP 归属地、黑白名单防护，以及 Cloudflare Tunnel (cloudflared) 托管')}
           </p>
         </div>
@@ -432,19 +432,19 @@ function SecurityApp() {
       {/* 顶部概览卡片 */}
       <div className='grid grid-cols-2 gap-3 md:grid-cols-4'>
         <Card className='p-3'>
-          <div className='text-[11px] text-[var(--ink-3)]'>{t('总请求数')}</div>
+          <div className='text-[11px] text-[var(--text-3)]'>{t('总请求数')}</div>
           <div className='mt-1 text-[20px] font-semibold tabular-nums'>{stats?.totalRequests ?? 0}</div>
         </Card>
         <Card className='p-3'>
-          <div className='text-[11px] text-[var(--ink-3)]'>{t('已拦截请求')}</div>
-          <div className='mt-1 text-[20px] font-semibold tabular-nums text-[var(--bad)]'>{stats?.blockedRequests ?? 0}</div>
+          <div className='text-[11px] text-[var(--text-3)]'>{t('已拦截请求')}</div>
+          <div className='mt-1 text-[20px] font-semibold tabular-nums text-[var(--danger)]'>{stats?.blockedRequests ?? 0}</div>
         </Card>
         <Card className='p-3'>
-          <div className='text-[11px] text-[var(--ink-3)]'>{t('独立 IP 数')}</div>
+          <div className='text-[11px] text-[var(--text-3)]'>{t('独立 IP 数')}</div>
           <div className='mt-1 text-[20px] font-semibold tabular-nums'>{stats?.uniqueIps ?? 0}</div>
         </Card>
         <Card className='p-3'>
-          <div className='text-[11px] text-[var(--ink-3)]'>{t('Cloudflare 隧道')}</div>
+          <div className='text-[11px] text-[var(--text-3)]'>{t('Cloudflare 隧道')}</div>
           <div className='mt-1 flex items-center gap-2'>
             <Badge variant={tunnelStatus?.lastError ? 'destructive' : isTunnelActive ? 'success' : 'outline'}>
               {tunnelStatus?.lastError
@@ -456,7 +456,7 @@ function SecurityApp() {
                     : t('未运行')}
             </Badge>
             {tunnelStatus?.publicUrl ? (
-              <span className='truncate text-[11px] text-[var(--ink-2)]' title={tunnelStatus.publicUrl}>
+              <span className='truncate text-[11px] text-[var(--text-2)]' title={tunnelStatus.publicUrl}>
                 {tunnelStatus.publicUrl}
               </span>
             ) : null}
@@ -470,7 +470,7 @@ function SecurityApp() {
             <div className='flex flex-wrap items-center gap-2'>
               <input
                 type='text'
-                className='h-8 w-52 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 text-[12px] outline-none focus:border-[var(--primary)]'
+                className='h-8 w-52 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 text-[12px]'
                 placeholder={t('按 IP 搜索…')}
                 value={searchIp}
                 onChange={e => setSearchIp(e.target.value)}
@@ -478,11 +478,11 @@ function SecurityApp() {
                   if (e.key === 'Enter') void loadAll()
                 }}
               />
-              <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--ink-2)]'>
+              <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--text-2)]'>
                 <Switch checked={blockedOnly} onCheckedChange={(v: boolean) => setBlockedOnly(Boolean(v))} />
                 <span>{t('仅看拦截')}</span>
               </label>
-              <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--ink-2)]'>
+              <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--text-2)]'>
                 <Switch checked={externalOnly} onCheckedChange={(v: boolean) => setExternalOnly(Boolean(v))} />
                 <span>{t('仅看外网 (隐藏 127)')}</span>
               </label>
@@ -491,7 +491,7 @@ function SecurityApp() {
               </Button>
             </div>
             <div className='flex items-center gap-2'>
-              <span className='text-[11px] text-[var(--ink-3)]'>{t('共 {n} 条', { n: logsTotal })}</span>
+              <span className='text-[11px] text-[var(--text-3)]'>{t('共 {n} 条', { n: logsTotal })}</span>
               <Button size='sm' variant='outline' onClick={() => void clearLogs()}>
                 {t('清空日志')}
               </Button>
@@ -517,7 +517,7 @@ function SecurityApp() {
                 <TableBody>
                   {logs.map(row => (
                     <TableRow key={row.id}>
-                      <TableCell className='whitespace-nowrap text-[11px] text-[var(--ink-3)]'>
+                      <TableCell className='whitespace-nowrap text-[11px] text-[var(--text-3)]'>
                         {formatTs(row.timestamp)}
                       </TableCell>
                       <TableCell className='font-mono text-[12px]'>
@@ -526,15 +526,15 @@ function SecurityApp() {
                           {row.isBlocked && <Badge variant='destructive'>{t('已拦截')}</Badge>}
                         </div>
                       </TableCell>
-                      <TableCell className='text-[11px] text-[var(--ink-2)]'>{row.country || '—'}</TableCell>
+                      <TableCell className='text-[11px] text-[var(--text-2)]'>{row.country || '—'}</TableCell>
                       <TableCell className='max-w-[260px] truncate font-mono text-[11px]' title={`${row.method} ${row.path}`}>
                         <span className='font-semibold'>{row.method}</span> {row.path}
                       </TableCell>
                       <TableCell className='whitespace-nowrap text-[11px]'>
                         <Badge variant={row.status >= 400 ? 'destructive' : 'outline'}>{row.status}</Badge>
-                        <span className='ml-1.5 text-[var(--ink-3)]'>{row.durationMs}ms</span>
+                        <span className='ml-1.5 text-[var(--text-3)]'>{row.durationMs}ms</span>
                       </TableCell>
-                      <TableCell className='font-mono text-[11px] text-[var(--ink-3)]'>
+                      <TableCell className='font-mono text-[11px] text-[var(--text-3)]'>
                         {row.apiKeyMasked || '—'}
                       </TableCell>
                       <TableCell className='text-right whitespace-nowrap'>
@@ -568,14 +568,14 @@ function SecurityApp() {
             <div className='mb-3 flex gap-2'>
               <input
                 type='text'
-                className='h-8 flex-1 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 text-[12px] outline-none'
+                className='h-8 flex-1 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 text-[12px]'
                 placeholder={t('IP 或 CIDR，如 1.2.3.4/24')}
                 value={newBlackIp}
                 onChange={e => setNewBlackIp(e.target.value)}
               />
               <input
                 type='text'
-                className='h-8 w-36 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 text-[12px] outline-none'
+                className='h-8 w-36 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 text-[12px]'
                 placeholder={t('原因（可选）')}
                 value={newBlackReason}
                 onChange={e => setNewBlackReason(e.target.value)}
@@ -597,7 +597,7 @@ function SecurityApp() {
                   {blacklist.map(item => (
                     <TableRow key={item.id}>
                       <TableCell className='font-mono text-[12px]'>{item.ipPattern}</TableCell>
-                      <TableCell className='text-[12px] text-[var(--ink-2)]'>{item.reason || '—'}</TableCell>
+                      <TableCell className='text-[12px] text-[var(--text-2)]'>{item.reason || '—'}</TableCell>
                       <TableCell className='text-right'>
                         <Button size='xs' variant='outline' onClick={() => void removeBlacklist(item.id)}>
                           {t('移除')}
@@ -620,14 +620,14 @@ function SecurityApp() {
             <div className='mb-3 flex gap-2'>
               <input
                 type='text'
-                className='h-8 flex-1 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 text-[12px] outline-none'
+                className='h-8 flex-1 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 text-[12px]'
                 placeholder={t('IP 或 CIDR，如 10.0.0.0/8')}
                 value={newWhiteIp}
                 onChange={e => setNewWhiteIp(e.target.value)}
               />
               <input
                 type='text'
-                className='h-8 w-36 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 text-[12px] outline-none'
+                className='h-8 w-36 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 text-[12px]'
                 placeholder={t('备注（可选）')}
                 value={newWhiteDesc}
                 onChange={e => setNewWhiteDesc(e.target.value)}
@@ -649,7 +649,7 @@ function SecurityApp() {
                   {whitelist.map(item => (
                     <TableRow key={item.id}>
                       <TableCell className='font-mono text-[12px]'>{item.ipPattern}</TableCell>
-                      <TableCell className='text-[12px] text-[var(--ink-2)]'>{item.description || '—'}</TableCell>
+                      <TableCell className='text-[12px] text-[var(--text-2)]'>{item.description || '—'}</TableCell>
                       <TableCell className='text-right'>
                         <Button size='xs' variant='outline' onClick={() => void removeWhitelist(item.id)}>
                           {t('移除')}
@@ -667,58 +667,58 @@ function SecurityApp() {
               <span className='text-[14px] font-semibold'>{t('防护策略设置')}</span>
             </CardHeader>
             <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
-              <label className='flex items-center justify-between rounded-md border border-[var(--line)] p-2.5 text-[12px]'>
+              <label className='flex items-center justify-between rounded-md border border-[var(--border)] p-2.5 text-[12px]'>
                 <span>{t('记录 IP 访问日志')}</span>
                 <Switch
                   checked={cfg.ipLoggingEnabled}
                   onCheckedChange={(v: boolean) => setCfg(prev => ({ ...prev, ipLoggingEnabled: Boolean(v) }))}
                 />
               </label>
-              <label className='flex items-center justify-between rounded-md border border-[var(--line)] p-2.5 text-[12px]'>
+              <label className='flex items-center justify-between rounded-md border border-[var(--border)] p-2.5 text-[12px]'>
                 <span>{t('仅允许白名单模式（Whitelist Mode）')}</span>
                 <Switch
                   checked={cfg.whitelistMode}
                   onCheckedChange={(v: boolean) => setCfg(prev => ({ ...prev, whitelistMode: Boolean(v) }))}
                 />
               </label>
-              <label className='flex items-center justify-between rounded-md border border-[var(--line)] p-2.5 text-[12px]'>
+              <label className='flex items-center justify-between rounded-md border border-[var(--border)] p-2.5 text-[12px]'>
                 <span>{t('信任代理头（CF-Connecting-IP / X-Forwarded-For）')}</span>
                 <Switch
                   checked={cfg.trustProxyHeaders}
                   onCheckedChange={(v: boolean) => setCfg(prev => ({ ...prev, trustProxyHeaders: Boolean(v) }))}
                 />
               </label>
-              <label className='flex items-center justify-between rounded-md border border-[var(--line)] p-2.5 text-[12px]'>
+              <label className='flex items-center justify-between rounded-md border border-[var(--border)] p-2.5 text-[12px]'>
                 <span>{t('GeoIP 归属地异步解析（百度 IP + 兜底）')}</span>
                 <Switch
                   checked={cfg.geoLookupEnabled}
                   onCheckedChange={(v: boolean) => setCfg(prev => ({ ...prev, geoLookupEnabled: Boolean(v) }))}
                 />
               </label>
-              <label className='flex items-center justify-between rounded-md border border-[var(--line)] p-2.5 text-[12px]'>
+              <label className='flex items-center justify-between rounded-md border border-[var(--border)] p-2.5 text-[12px]'>
                 <span>{t('本地回环地址（127.0.0.1 / ::1）永久放行')}</span>
                 <Switch
                   checked={cfg.allowLoopback}
                   onCheckedChange={(v: boolean) => setCfg(prev => ({ ...prev, allowLoopback: Boolean(v) }))}
                 />
               </label>
-              <div className='flex items-center gap-2 rounded-md border border-[var(--line)] p-2.5 text-[12px]'>
+              <div className='flex items-center gap-2 rounded-md border border-[var(--border)] p-2.5 text-[12px]'>
                 <span className='whitespace-nowrap'>{t('日志保留天数')}</span>
                 <input
                   type='number'
                   min={1}
                   max={365}
-                  className='h-7 w-20 rounded border border-[var(--line)] bg-[var(--surface-1)] px-2 text-[12px]'
+                  className='h-7 w-20 rounded border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2 text-[12px]'
                   value={cfg.retentionDays}
                   onChange={e => setCfg(prev => ({ ...prev, retentionDays: Number(e.target.value) || 30 }))}
                 />
               </div>
             </div>
             <div className='mt-3 flex items-center gap-2'>
-              <span className='text-[12px] whitespace-nowrap text-[var(--ink-2)]'>{t('拦截提示语')}</span>
+              <span className='text-[12px] whitespace-nowrap text-[var(--text-2)]'>{t('拦截提示语')}</span>
               <input
                 type='text'
-                className='h-8 flex-1 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 text-[12px]'
+                className='h-8 flex-1 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 text-[12px]'
                 value={cfg.blockMessage}
                 onChange={e => setCfg(prev => ({ ...prev, blockMessage: e.target.value }))}
               />
@@ -745,19 +745,19 @@ function SecurityApp() {
             </CardHeader>
 
             {tunnelStatus && !tunnelStatus.binaryAvailable && (
-              <div className='mb-3 rounded-md border border-[var(--warn)]/40 bg-[var(--warn)]/10 p-2.5 text-[12px] text-[var(--ink-2)]'>
+              <div className='mb-3 rounded-md border border-[var(--warn-bd)] bg-[var(--warn-soft)] p-2.5 text-[12px] text-[var(--text-2)]'>
                 {t('未在默认 PATH 或指定路径检测到 cloudflared 可执行文件，请先安装 cloudflared 或填写完整路径。')}
               </div>
             )}
 
             {tunnelStatus?.lastError && (
-              <div className='mb-3 rounded-md border border-[var(--bad)]/40 bg-[var(--bad)]/10 p-2.5 text-[12px] text-[var(--bad)]'>
+              <div className='mb-3 rounded-md border border-[var(--danger-bd)] bg-[var(--danger-soft)] p-2.5 text-[12px] text-[var(--danger)]'>
                 {tunnelStatus.lastError}
               </div>
             )}
 
             <div className='flex flex-col gap-3 text-[12px]'>
-              <label className='flex items-center justify-between rounded-md border border-[var(--line)] p-2.5'>
+              <label className='flex items-center justify-between rounded-md border border-[var(--border)] p-2.5'>
                 <span>{t('随网关自动启动，退出程序时自动关闭 cloudflared 进程')}</span>
                 <Switch
                   checked={tunnelCfg.autoStart}
@@ -766,7 +766,7 @@ function SecurityApp() {
               </label>
 
               <div className='flex items-center justify-between gap-2'>
-                <span className='text-[var(--ink-2)]'>{t('隧道模式')}</span>
+                <span className='text-[var(--text-2)]'>{t('隧道模式')}</span>
                 <SegmentedControl
                   aria-label={t('隧道模式')}
                   value={tunnelCfg.mode === 'quick' ? 'quick' : 'token'}
@@ -781,20 +781,20 @@ function SecurityApp() {
               {tunnelCfg.mode !== 'quick' && (
                 <>
                   <div className='flex flex-col gap-1'>
-                    <label className='text-[var(--ink-2)]'>{t('自定义域名')}</label>
+                    <label className='text-[var(--text-2)]'>{t('自定义域名')}</label>
                     <input
                       type='text'
-                      className='h-8 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 font-mono text-[12px]'
+                      className='h-8 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 font-mono text-[12px]'
                       placeholder='agent2api.ai95.indevs.in'
                       value={tunnelCfg.customDomain}
                       onChange={e => setTunnelCfg(prev => ({ ...prev, customDomain: e.target.value }))}
                     />
                   </div>
                   <div className='flex flex-col gap-1'>
-                    <label className='text-[var(--ink-2)]'>{t('Cloudflare Tunnel Token')}</label>
+                    <label className='text-[var(--text-2)]'>{t('Cloudflare Tunnel Token')}</label>
                     <input
                       type='password'
-                      className='h-8 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 font-mono text-[12px]'
+                      className='h-8 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 font-mono text-[12px]'
                       placeholder='eyJhIjoi...'
                       value={tunnelCfg.tunnelToken}
                       onChange={e => setTunnelCfg(prev => ({ ...prev, tunnelToken: e.target.value }))}
@@ -804,10 +804,10 @@ function SecurityApp() {
               )}
 
               <div className='flex flex-col gap-1'>
-                <label className='text-[var(--ink-2)]'>{t('本地转发目标（留空默认本机网关地址）')}</label>
+                <label className='text-[var(--text-2)]'>{t('本地转发目标（留空默认本机网关地址）')}</label>
                 <input
                   type='text'
-                  className='h-8 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 font-mono text-[12px]'
+                  className='h-8 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 font-mono text-[12px]'
                   placeholder='http://127.0.0.1:3065'
                   value={tunnelCfg.localUrl}
                   onChange={e => setTunnelCfg(prev => ({ ...prev, localUrl: e.target.value }))}
@@ -816,20 +816,20 @@ function SecurityApp() {
 
               <div className='grid grid-cols-2 gap-2'>
                 <div className='flex flex-col gap-1'>
-                  <label className='text-[var(--ink-2)]'>{t('cloudflared 路径')}</label>
+                  <label className='text-[var(--text-2)]'>{t('cloudflared 路径')}</label>
                   <input
                     type='text'
-                    className='h-8 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 font-mono text-[12px]'
+                    className='h-8 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 font-mono text-[12px]'
                     placeholder='cloudflared'
                     value={tunnelCfg.binaryPath}
                     onChange={e => setTunnelCfg(prev => ({ ...prev, binaryPath: e.target.value }))}
                   />
                 </div>
                 <div className='flex flex-col gap-1'>
-                  <label className='text-[var(--ink-2)]'>{t('附加参数')}</label>
+                  <label className='text-[var(--text-2)]'>{t('附加参数')}</label>
                   <input
                     type='text'
-                    className='h-8 rounded-md border border-[var(--line)] bg-[var(--surface-1)] px-2.5 font-mono text-[12px]'
+                    className='h-8 rounded-md border border-[var(--control-border)] bg-[var(--surface-inset)] text-[var(--text)] placeholder:text-[var(--text-3)] outline-none focus:border-[var(--primary)] px-2.5 font-mono text-[12px]'
                     placeholder='--protocol http2'
                     value={tunnelCfg.extraArgs}
                     onChange={e => setTunnelCfg(prev => ({ ...prev, extraArgs: e.target.value }))}
@@ -872,11 +872,11 @@ function SecurityApp() {
                 )}
               </div>
             </CardHeader>
-            <div className='h-80 overflow-y-auto rounded-md border border-[var(--line)] bg-[var(--surface-1)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ink-2)]'>
+            <div className='h-80 overflow-y-auto rounded-md border border-[var(--border)] bg-[var(--surface-inset)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-2)]'>
               {tunnelStatus?.logs?.length ? (
                 tunnelStatus.logs.map((line, i) => <div key={i}>{line}</div>)
               ) : (
-                <div className='text-[var(--ink-3)]'>{t('暂无隧道输出日志')}</div>
+                <div className='text-[var(--text-3)]'>{t('暂无隧道输出日志')}</div>
               )}
             </div>
           </Card>
