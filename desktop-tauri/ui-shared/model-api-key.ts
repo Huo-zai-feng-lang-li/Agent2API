@@ -45,6 +45,7 @@ export function modelApiKeyAllows(key: ModelApiKey, model: string, provider?: st
 export type RequestIdentity = {
   client?: string
   clientLabel?: string
+  clientUserAgent?: string
   clientEvidence?: ClientEvidence
   isTest?: boolean
   apiKeyId?: string
@@ -54,9 +55,32 @@ export type RequestIdentity = {
 
 type Translate = (text: string) => string
 
+export function extractClientFromUserAgent(ua?: string | null): string {
+  const raw = String(ua ?? '').trim()
+  if (!raw) return ''
+  // 跳过纯浏览器前缀 Mozilla/5.0 (...)，优先取非通用产品标识
+  const tokens = raw.split(/\s+/).map(part => part.split('/')[0].trim()).filter(Boolean)
+  for (const token of tokens) {
+    const lower = token.toLowerCase()
+    if (lower === 'mozilla' || lower === 'applewebkit' || lower === 'safari' || lower === 'chrome' || lower === 'edg') continue
+    if (token.startsWith('(') || token.endsWith(')') || token.endsWith(';')) continue
+    return token
+  }
+  return ''
+}
+
 export function requestClientLabel(entry: RequestIdentity, t: Translate): string {
   if (entry.clientEvidence?.method === 'missing') return t('未提供客户端标识')
-  if (entry.client === 'other' && entry.clientEvidence?.candidate) return `${entry.clientEvidence.candidate} · ${t('待确认')}`
+  if (entry.client === 'other') {
+    if (entry.clientEvidence?.candidate) return `${entry.clientEvidence.candidate} · ${t('待确认')}`
+    const label = String(entry.clientLabel ?? '').trim()
+    if (label && label !== t('其它') && label !== '其它' && label.toLowerCase() !== 'other') {
+      return label
+    }
+    const uaToken = extractClientFromUserAgent(entry.clientUserAgent)
+    if (uaToken) return uaToken
+    return entry.clientEvidence ? t('未知客户端') : t('其它')
+  }
   switch (entry.client) {
     case 'model_test': return t('模型测试')
     case 'assistant': return t('模型对话')
@@ -64,7 +88,6 @@ export function requestClientLabel(entry: RequestIdentity, t: Translate): string
     case 'assistant_title': return t('助手标题总结')
     case 'image-generation': return `${t('图片生成')} MCP`
     case 'checkin_keepalive': return t('日活保活')
-    case 'other': return entry.clientEvidence ? t('未知客户端') : t('其它')
     default: return entry.clientLabel || entry.clientEvidence?.clientName || entry.client || (entry.isTest ? t('模型测试') : t('未记录客户端'))
   }
 }

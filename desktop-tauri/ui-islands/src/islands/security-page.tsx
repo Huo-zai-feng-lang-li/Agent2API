@@ -5,6 +5,12 @@ import {
   Button,
   Card,
   CardHeader,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Empty,
   SegmentedControl,
   Switch,
@@ -187,6 +193,15 @@ function renderGeoPortrait(country?: string | null, geo?: IpGeoInfo | null) {
   )
 }
 
+type PortraitDetailTarget = {
+  ip: string
+  country?: string | null
+  geo?: IpGeoInfo | null
+  count?: number
+  blockedCount?: number
+  log?: IpAccessLog | null
+}
+
 type HostWindow = {
   wbPortPanel?: { gatewayBase?: () => string }
   workbuddyDesktop?: { directCredentials?: (refresh?: boolean) => Promise<Record<string, string> | null | undefined> }
@@ -250,6 +265,11 @@ function SecurityApp() {
   const [searchIp, setSearchIp] = React.useState('')
   const [blockedOnly, setBlockedOnly] = React.useState(false)
   const [externalOnly, setExternalOnly] = React.useState(true)
+  const [selectedPortrait, setSelectedPortrait] = React.useState<PortraitDetailTarget | null>(null)
+  const [hoveredPortrait, setHoveredPortrait] = React.useState<{
+    target: PortraitDetailTarget
+    rect: { left: number; top: number; bottom: number }
+  } | null>(null)
 
   const [blacklist, setBlacklist] = React.useState<IpBlacklistEntry[]>([])
   const [whitelist, setWhitelist] = React.useState<IpWhitelistEntry[]>([])
@@ -549,7 +569,152 @@ function SecurityApp() {
       </div>
 
       {tab === 'logs' && (
-        <Card className='p-4'>
+        <>
+          {(logs.length > 0 || (stats?.topIps?.length ?? 0) > 0) && (() => {
+            const dist = { high: 0, medium: 0, low: 0, unknown: 0 }
+            const seenIps = new Map<string, IpGeoInfo | null | undefined>()
+            for (const item of logs) {
+              if (!seenIps.has(item.ip)) seenIps.set(item.ip, item.geo)
+            }
+            for (const item of stats?.topIps || []) {
+              if (!seenIps.has(item.ip)) seenIps.set(item.ip, item.geo)
+            }
+            for (const g of seenIps.values()) {
+              const s = g?.riskScore?.trim()
+              if (s === '高' || s === '极高') dist.high++
+              else if (s === '中') dist.medium++
+              else if (s === '低') dist.low++
+              else dist.unknown++
+            }
+            const totalIps = Math.max(seenIps.size, 1)
+            const topList = (stats?.topIps || []).slice(0, 6)
+            return (
+              <div className='grid grid-cols-1 gap-3 lg:grid-cols-12'>
+                <Card className='p-4 lg:col-span-5'>
+                  <div className='flex items-center justify-between'>
+                    <div className='text-[13px] font-semibold'>{t('IP 风险画像分布')}</div>
+                    <span className='text-[11px] text-[var(--text-3)]'>{t('覆盖 {n} 个活跃 IP', { n: seenIps.size })}</span>
+                  </div>
+                  <div className='mt-3 flex h-3 w-full overflow-hidden rounded-full bg-[var(--surface-inset)]'>
+                    {dist.high > 0 && (
+                      <div
+                        className='h-full bg-rose-500 transition-all'
+                        style={{ width: `${(dist.high / totalIps) * 100}%` }}
+                        title={`${t('高/极高风险')}: ${dist.high}`}
+                      />
+                    )}
+                    {dist.medium > 0 && (
+                      <div
+                        className='h-full bg-amber-500 transition-all'
+                        style={{ width: `${(dist.medium / totalIps) * 100}%` }}
+                        title={`${t('中风险')}: ${dist.medium}`}
+                      />
+                    )}
+                    {dist.low > 0 && (
+                      <div
+                        className='h-full bg-emerald-500 transition-all'
+                        style={{ width: `${(dist.low / totalIps) * 100}%` }}
+                        title={`${t('低风险')}: ${dist.low}`}
+                      />
+                    )}
+                    {dist.unknown > 0 && (
+                      <div
+                        className='h-full bg-slate-400/50 transition-all'
+                        style={{ width: `${(dist.unknown / totalIps) * 100}%` }}
+                        title={`${t('未画像/内网')}: ${dist.unknown}`}
+                      />
+                    )}
+                  </div>
+                  <div className='mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4'>
+                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                      <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
+                        <span className='h-2 w-2 rounded-full bg-rose-500' />
+                        <span>{t('高风险')}</span>
+                      </div>
+                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-rose-500'>{dist.high}</div>
+                    </div>
+                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                      <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
+                        <span className='h-2 w-2 rounded-full bg-amber-500' />
+                        <span>{t('中风险')}</span>
+                      </div>
+                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-amber-500'>{dist.medium}</div>
+                    </div>
+                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                      <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
+                        <span className='h-2 w-2 rounded-full bg-emerald-500' />
+                        <span>{t('低风险')}</span>
+                      </div>
+                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-emerald-500'>{dist.low}</div>
+                    </div>
+                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                      <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
+                        <span className='h-2 w-2 rounded-full bg-slate-400/70' />
+                        <span>{t('待画像')}</span>
+                      </div>
+                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-[var(--text-2)]'>{dist.unknown}</div>
+                    </div>
+                  </div>
+                </Card>
+
+                <Card className='p-4 lg:col-span-7'>
+                  <div className='flex items-center justify-between'>
+                    <div className='text-[13px] font-semibold'>{t('TOP 活跃 IP 画像')}</div>
+                    <span className='text-[11px] text-[var(--text-3)]'>{t('点击卡片查看完整安全画像')}</span>
+                  </div>
+                  {topList.length === 0 ? (
+                    <div className='mt-4 text-[12px] text-[var(--text-3)]'>{t('暂无公网 IP 访问统计')}</div>
+                  ) : (
+                    <div className='mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2'>
+                      {topList.map(item => {
+                        const riskScore = item.geo?.riskScore?.trim()
+                        return (
+                          <button
+                            key={item.ip}
+                            type='button'
+                            onClick={() => setSelectedPortrait({
+                              ip: item.ip,
+                              country: item.country,
+                              geo: item.geo,
+                              count: item.count,
+                              blockedCount: item.blockedCount,
+                              log: logs.find(l => l.ip === item.ip) || null,
+                            })}
+                            className='flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-2 text-left transition-colors hover:border-[var(--primary)]'
+                          >
+                            <div className='min-w-0 flex-1'>
+                              <div className='flex items-center gap-1.5'>
+                                <span className='truncate font-mono text-[12px] font-medium text-[var(--text)]'>{item.ip}</span>
+                                {riskScore && (
+                                  <span className={`inline-flex shrink-0 items-center rounded border px-1 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}>
+                                    {riskScore}
+                                  </span>
+                                )}
+                              </div>
+                              <div className='mt-0.5 truncate text-[11px] text-[var(--text-3)]'>
+                                {formatLocationText(item.country, item.geo)}
+                                {item.geo?.isp ? ` · ${item.geo.isp}` : ''}
+                              </div>
+                            </div>
+                            <div className='shrink-0 text-right'>
+                              <div className='text-[12px] font-semibold tabular-nums text-[var(--text)]'>{item.count}</div>
+                              {item.blockedCount > 0 ? (
+                                <div className='text-[10px] tabular-nums text-[var(--danger)]'>{t('拦截 {n}', { n: item.blockedCount })}</div>
+                              ) : (
+                                <div className='text-[10px] text-[var(--text-3)]'>{t('次')}</div>
+                              )}
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </Card>
+              </div>
+            )
+          })()}
+
+          <Card className='p-4'>
           <div className='mb-3 flex flex-wrap items-center justify-between gap-2'>
             <div className='flex flex-wrap items-center gap-2'>
               <input
@@ -610,7 +775,31 @@ function SecurityApp() {
                           {row.isBlocked && <Badge variant='destructive'>{t('已拦截')}</Badge>}
                         </div>
                       </TableCell>
-                      <TableCell>{renderGeoPortrait(row.country, row.geo)}</TableCell>
+                      <TableCell>
+                        <button
+                          type='button'
+                          onClick={() => {
+                            setHoveredPortrait(null)
+                            setSelectedPortrait({
+                              ip: row.ip,
+                              country: row.country,
+                              geo: row.geo,
+                              log: row,
+                            })
+                          }}
+                          onMouseEnter={e => {
+                            const rect = e.currentTarget.getBoundingClientRect()
+                            setHoveredPortrait({
+                              target: { ip: row.ip, country: row.country, geo: row.geo, log: row },
+                              rect: { left: rect.left, top: rect.top, bottom: rect.bottom },
+                            })
+                          }}
+                          onMouseLeave={() => setHoveredPortrait(prev => (prev?.target.ip === row.ip ? null : prev))}
+                          className='w-full text-left rounded px-1 -mx-1 py-0.5 transition-colors hover:bg-[var(--surface-inset)] cursor-pointer'
+                        >
+                          {renderGeoPortrait(row.country, row.geo)}
+                        </button>
+                      </TableCell>
                       <TableCell className='max-w-[260px] truncate font-mono text-[11px]' title={`${row.method} ${row.path}`}>
                         <span className='font-semibold'>{row.method}</span> {row.path}
                       </TableCell>
@@ -620,18 +809,33 @@ function SecurityApp() {
                       </TableCell>
                       <TableCell className='text-[11px]'>
                         {row.apiKeyName ? (
-                          <div className='flex flex-col'>
-                            <span className='font-medium text-[var(--text)]'>{row.apiKeyName}</span>
-                            {row.apiKeyMasked && (
-                              <span className='font-mono text-[10px] text-[var(--text-3)]'>{row.apiKeyMasked}</span>
-                            )}
-                          </div>
+                          <Badge
+                            variant='secondary'
+                            className='font-medium'
+                            title={row.apiKeyMasked || undefined}
+                          >
+                            {row.apiKeyName}
+                          </Badge>
                         ) : (
-                          <span className='font-mono text-[var(--text-3)]'>{row.apiKeyMasked || '—'}</span>
+                          <span className='font-mono text-[var(--text-3)]' title={row.apiKeyMasked || undefined}>
+                            {row.apiKeyMasked ? t('未命名 Key') : '—'}
+                          </span>
                         )}
                       </TableCell>
                       <TableCell className='text-right whitespace-nowrap'>
                         <div className='inline-flex gap-1'>
+                          <Button
+                            size='xs'
+                            variant='ghost'
+                            onClick={() => setSelectedPortrait({
+                              ip: row.ip,
+                              country: row.country,
+                              geo: row.geo,
+                              log: row,
+                            })}
+                          >
+                            {t('画像')}
+                          </Button>
                           <Button size='xs' variant='outline' onClick={() => void quickBan(row.ip)}>
                             {t('拉黑')}
                           </Button>
@@ -647,6 +851,7 @@ function SecurityApp() {
             </div>
           )}
         </Card>
+        </>
       )}
 
       {tab === 'lists' && (
@@ -975,6 +1180,209 @@ function SecurityApp() {
           </Card>
         </div>
       )}
+
+      <Dialog open={Boolean(selectedPortrait)} onOpenChange={open => { if (!open) setSelectedPortrait(null) }}>
+        <DialogContent className='max-w-lg'>
+          {selectedPortrait && (() => {
+            const g = selectedPortrait.geo
+            const riskScore = g?.riskScore?.trim()
+            const tags = (g?.riskDetail || '')
+              .split(/[、,，]/)
+              .map(s => s.trim())
+              .filter(Boolean)
+            const log = selectedPortrait.log
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className='flex items-center gap-2 font-mono text-[15px]'>
+                    <span>{selectedPortrait.ip}</span>
+                    {riskScore && (
+                      <span className={`inline-flex items-center rounded border px-1.5 py-0 text-[11px] leading-5 font-medium ${getRiskBadgeStyle(riskScore)}`}>
+                        {riskScore === '低' || riskScore === '中' || riskScore === '高' || riskScore === '极高'
+                          ? t('{level}风险', { level: riskScore })
+                          : riskScore}
+                      </span>
+                    )}
+                  </DialogTitle>
+                </DialogHeader>
+                <DialogBody className='flex flex-col gap-3 text-[12px]'>
+                  <div className='grid grid-cols-2 gap-2.5 rounded-md border border-[var(--border)] bg-[var(--surface-inset)] p-3'>
+                    <div>
+                      <div className='text-[11px] text-[var(--text-3)]'>{t('归属地')}</div>
+                      <div className='mt-0.5 font-medium text-[var(--text)]'>
+                        {formatLocationText(selectedPortrait.country, g)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className='text-[11px] text-[var(--text-3)]'>{t('运营商')}</div>
+                      <div className='mt-0.5 font-medium text-[var(--text)]'>{g?.isp?.trim() || '—'}</div>
+                    </div>
+                    <div>
+                      <div className='text-[11px] text-[var(--text-3)]'>{t('应用场景')}</div>
+                      <div className='mt-0.5 font-medium text-[var(--text)]'>{g?.scene?.trim() || '—'}</div>
+                    </div>
+                    <div>
+                      <div className='text-[11px] text-[var(--text-3)]'>{t('访问 / 拦截次数')}</div>
+                      <div className='mt-0.5 font-medium tabular-nums text-[var(--text)]'>
+                        {selectedPortrait.count !== undefined
+                          ? `${selectedPortrait.count} / ${selectedPortrait.blockedCount ?? 0}`
+                          : log
+                            ? (log.isBlocked ? t('已拦截') : t('已放行'))
+                            : '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className='mb-1.5 text-[11px] text-[var(--text-3)]'>{t('安全风险标签')}</div>
+                    {tags.length > 0 ? (
+                      <div className='flex flex-wrap gap-1.5'>
+                        {tags.map(tag => (
+                          <span
+                            key={tag}
+                            className='inline-flex items-center rounded border border-[var(--border)] bg-[var(--surface-inset)] px-2 py-0.5 text-[11px] text-[var(--text)]'
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className='text-[12px] text-[var(--text-3)]'>{t('暂无风险标签')}</div>
+                    )}
+                  </div>
+
+                  {log && (
+                    <div className='flex flex-col gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-inset)] p-3'>
+                      <div className='text-[11px] font-medium text-[var(--text-2)]'>{t('最近请求详情')}</div>
+                      <div className='grid grid-cols-2 gap-2 text-[11px]'>
+                        <div>
+                          <span className='text-[var(--text-3)]'>{t('时间')}: </span>
+                          <span>{formatTs(log.timestamp)}</span>
+                        </div>
+                        <div>
+                          <span className='text-[var(--text-3)]'>{t('状态 / 耗时')}: </span>
+                          <span>{log.status} · {log.durationMs}ms</span>
+                        </div>
+                        <div className='col-span-2 truncate font-mono' title={`${log.method} ${log.path}`}>
+                          <span className='font-sans text-[var(--text-3)]'>{t('路径')}: </span>
+                          {log.method} {log.path}
+                        </div>
+                        <div className='col-span-2'>
+                          <span className='text-[var(--text-3)]'>Key: </span>
+                          <span>{log.apiKeyName || log.apiKeyMasked || '—'}</span>
+                        </div>
+                        {log.userAgent && (
+                          <div className='col-span-2 break-all font-mono text-[10px] text-[var(--text-3)]'>
+                            UA: {log.userAgent}
+                          </div>
+                        )}
+                        {log.blockReason && (
+                          <div className='col-span-2 text-[var(--danger)]'>
+                            {t('拦截原因')}: {log.blockReason}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </DialogBody>
+                <DialogFooter>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    onClick={() => {
+                      const ip = selectedPortrait.ip
+                      setSelectedPortrait(null)
+                      void quickBan(ip)
+                    }}
+                  >
+                    {t('加入黑名单')}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='secondary'
+                    onClick={() => {
+                      const ip = selectedPortrait.ip
+                      setSelectedPortrait(null)
+                      void quickAllow(ip)
+                    }}
+                  >
+                    {t('加入白名单')}
+                  </Button>
+                  <Button size='sm' onClick={() => setSelectedPortrait(null)}>
+                    {t('关闭')}
+                  </Button>
+                </DialogFooter>
+              </>
+            )
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {hoveredPortrait && !selectedPortrait && (() => {
+        const { target, rect } = hoveredPortrait
+        const g = target.geo
+        const riskScore = g?.riskScore?.trim()
+        const tags = (g?.riskDetail || '')
+          .split(/[、,，]/)
+          .map(s => s.trim())
+          .filter(Boolean)
+        const placeAbove = rect.bottom + 210 > window.innerHeight
+        const top = placeAbove ? Math.max(12, rect.top - 8) : rect.bottom + 6
+        const left = Math.min(Math.max(12, rect.left), window.innerWidth - 310)
+        return (
+          <div
+            style={{
+              position: 'fixed',
+              left,
+              top,
+              transform: placeAbove ? 'translateY(-100%)' : undefined,
+              zIndex: 60,
+              pointerEvents: 'none',
+            }}
+            className='w-[296px] rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl transition-all duration-150 ease-out animate-in fade-in-0 zoom-in-95'
+          >
+            <div className='flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2'>
+              <span className='font-mono text-[12px] font-semibold text-[var(--text)]'>{target.ip}</span>
+              {riskScore && (
+                <span className={`inline-flex items-center rounded border px-1.5 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}>
+                  {riskScore === '低' || riskScore === '中' || riskScore === '高' || riskScore === '极高'
+                    ? t('{level}风险', { level: riskScore })
+                    : riskScore}
+                </span>
+              )}
+            </div>
+            <div className='mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]'>
+              <div>
+                <div className='text-[10px] text-[var(--text-3)]'>{t('归属地')}</div>
+                <div className='truncate font-medium text-[var(--text)]'>{formatLocationText(target.country, g)}</div>
+              </div>
+              <div>
+                <div className='text-[10px] text-[var(--text-3)]'>{t('运营商')}</div>
+                <div className='truncate font-medium text-[var(--text)]'>{g?.isp?.trim() || '—'}</div>
+              </div>
+              <div className='col-span-2'>
+                <div className='text-[10px] text-[var(--text-3)]'>{t('应用场景')}</div>
+                <div className='truncate font-medium text-[var(--text)]'>{g?.scene?.trim() || '—'}</div>
+              </div>
+            </div>
+            {tags.length > 0 && (
+              <div className='mt-2 flex flex-wrap gap-1 border-t border-[var(--border)] pt-2'>
+                {tags.map(tag => (
+                  <span
+                    key={tag}
+                    className='inline-flex items-center rounded border border-[var(--border)] bg-[var(--surface-inset)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-2)]'
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className='mt-2 text-[10px] text-[var(--text-3)]'>
+              {t('点击单元格或「画像」按钮查看详情与拉黑/加白')}
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

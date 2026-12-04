@@ -730,15 +730,29 @@ pub fn get_ip_access_logs(
             }
         }
 
-        let key_names: Vec<(String, String)> = crate::server::core::api_keys::list()
+        let key_names: Vec<(String, String, String)> = crate::server::core::api_keys::list()
             .into_iter()
             .filter(|k| !k.name.trim().is_empty())
-            .map(|k| (crate::server::core::api_keys::mask(&k.key), k.name.trim().to_string()))
+            .map(|k| {
+                let m6 = crate::server::core::api_keys::mask(&k.key);
+                let chars: Vec<char> = k.key.chars().collect();
+                let m4 = if chars.len() > 8 {
+                    let p: String = chars[..4].iter().collect();
+                    let s: String = chars[chars.len() - 4..].iter().collect();
+                    format!("{p}...{s}")
+                } else {
+                    "****".to_string()
+                };
+                (m6, m4, k.name.trim().to_string())
+            })
             .collect();
         if !key_names.is_empty() {
             for row in &mut rows {
                 if let Some(masked) = row.api_key_masked.as_deref() {
-                    if let Some((_, name)) = key_names.iter().find(|(m, _)| m == masked) {
+                    if let Some((_, _, name)) = key_names
+                        .iter()
+                        .find(|(m6, m4, _)| m6 == masked || m4 == masked)
+                    {
                         row.api_key_name = Some(name.clone());
                     }
                 }

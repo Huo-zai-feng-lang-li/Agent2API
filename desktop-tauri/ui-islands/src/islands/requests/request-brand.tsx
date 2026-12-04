@@ -93,6 +93,12 @@ function resolveClientIcon(entry: RequestIdentity): ClientIconSpec | null {
     if (!key) continue
     if (CLIENT_ICON_MAP[key]) return CLIENT_ICON_MAP[key]
   }
+  const ua = String(entry.clientUserAgent ?? '').trim().toLowerCase()
+  if (ua) {
+    for (const [key, spec] of Object.entries(CLIENT_ICON_MAP)) {
+      if (ua.includes(key)) return spec
+    }
+  }
   return null
 }
 

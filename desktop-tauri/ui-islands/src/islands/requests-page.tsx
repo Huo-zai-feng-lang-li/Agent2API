@@ -127,16 +127,16 @@ function errorMessage(error: unknown): string {
 }
 
 const COLUMNS: Column[] = [
-  { key: 'time', label: t('时间'), desc: t('时刻与短日期'), sel: '.req-time', track: '74px', locked: true },
-  { key: 'status', label: t('状态'), desc: t('状态码 / 阶段与重试、替换、脱敏标记'), sel: '.req-status', track: '96px' },
-  { key: 'source', label: t('来源'), desc: t('客户端软件与 API Key'), sel: '.req-source', track: 'minmax(116px, 0.95fr)' },
-  { key: 'target', label: t('提供商 / 账号'), desc: t('命中提供商与账号'), sel: '.req-target', track: 'minmax(144px, 1.15fr)' },
-  { key: 'model', label: t('模型'), desc: t('实际转发模型与原请求映射'), sel: '.req-model', track: 'minmax(156px, 1.4fr)' },
-  { key: 'protocol', label: t('协议'), desc: t('请求协议与协议转换'), sel: '.req-protocol', track: '148px' },
-  { key: 'dur', label: t('用时'), desc: t('总耗时与首字响应'), sel: '.req-dur', track: '88px', align: 'right' },
-  { key: 'speed', label: t('速度'), desc: t('输出生成速度'), sel: '.req-speed', track: '88px', align: 'center' },
-  { key: 'usage', label: t('用量 / 缓存'), desc: t('输入输出与缓存命中率'), sel: '.req-usage', track: '148px', align: 'right' },
-  { key: 'billing', label: t('花费'), desc: t('预估费用与积分消耗'), sel: '.req-billing', track: '82px', align: 'right' },
+  { key: 'time', label: t('时间'), desc: t('时刻与短日期'), sel: '.req-time', track: '66px', locked: true },
+  { key: 'status', label: t('状态'), desc: t('状态码 / 阶段与重试、替换、脱敏标记'), sel: '.req-status', track: '80px' },
+  { key: 'source', label: t('来源'), desc: t('客户端软件与 API Key'), sel: '.req-source', track: 'minmax(92px, 0.95fr)' },
+  { key: 'target', label: t('提供商 / 账号'), desc: t('命中提供商与账号'), sel: '.req-target', track: 'minmax(108px, 1.15fr)' },
+  { key: 'model', label: t('模型'), desc: t('实际转发模型与原请求映射'), sel: '.req-model', track: 'minmax(120px, 1.4fr)' },
+  { key: 'protocol', label: t('协议'), desc: t('请求协议与协议转换'), sel: '.req-protocol', track: 'minmax(104px, 0.85fr)' },
+  { key: 'dur', label: t('用时'), desc: t('总耗时与首字响应'), sel: '.req-dur', track: '74px', align: 'right' },
+  { key: 'speed', label: t('速度'), desc: t('输出生成速度'), sel: '.req-speed', track: '72px', align: 'center' },
+  { key: 'usage', label: t('用量 / 缓存'), desc: t('输入输出与缓存命中率'), sel: '.req-usage', track: '118px', align: 'right' },
+  { key: 'billing', label: t('花费'), desc: t('预估费用与积分消耗'), sel: '.req-billing', track: '70px', align: 'right' },
   { key: 'error', label: t('错误'), desc: t('关闭时失败行自动在底部显示报错条'), sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)', visible: false },
   { key: 'detail', label: t('详情'), desc: t('点击整行可直接打开抽屉，按需显示按钮'), sel: '.req-detail', track: '58px', align: 'right', visible: false },
 ]

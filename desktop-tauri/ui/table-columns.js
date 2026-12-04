@@ -142,16 +142,16 @@
       /** 行宽下限的变量名（见 rowSpanOf）：行与表头靠它撑到内容宽，溢出那截才有背景 */
       spanVar: '--req-row-min',
       columns: [
-        { key: 'time', sel: '.req-time', track: '74px' },
-        { key: 'status', sel: '.req-status', track: '96px' },
-        { key: 'source', sel: '.req-source', track: 'minmax(116px, 0.95fr)' },
-        { key: 'target', sel: '.req-target', track: 'minmax(144px, 1.15fr)' },
-        { key: 'model', sel: '.req-model', track: 'minmax(156px, 1.4fr)' },
-        { key: 'protocol', sel: '.req-protocol', track: '148px' },
-        { key: 'dur', sel: '.req-dur', track: '88px' },
-        { key: 'speed', sel: '.req-speed', track: '88px' },
-        { key: 'usage', sel: '.req-usage', track: '148px' },
-        { key: 'billing', sel: '.req-billing', track: '82px' },
+        { key: 'time', sel: '.req-time', track: '66px' },
+        { key: 'status', sel: '.req-status', track: '80px' },
+        { key: 'source', sel: '.req-source', track: 'minmax(92px, 0.95fr)' },
+        { key: 'target', sel: '.req-target', track: 'minmax(108px, 1.15fr)' },
+        { key: 'model', sel: '.req-model', track: 'minmax(120px, 1.4fr)' },
+        { key: 'protocol', sel: '.req-protocol', track: 'minmax(104px, 0.85fr)' },
+        { key: 'dur', sel: '.req-dur', track: '74px' },
+        { key: 'speed', sel: '.req-speed', track: '72px' },
+        { key: 'usage', sel: '.req-usage', track: '118px' },
+        { key: 'billing', sel: '.req-billing', track: '70px' },
         { key: 'error', sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)' },
         { key: 'detail', sel: '.req-detail', track: '58px' },
       ],
@@ -323,7 +323,9 @@
     // 加起来就超了）。固定列占满容器时行与表头要跟着撑到内容宽，溢出那截才有
     // 背景与下边框 —— 否则横向滚动到右边，表头会缺一块、行的底色也只铺半截。
     if (table.spanVar) {
-      root.style.setProperty(table.spanVar, rowSpanOf(table, root, columns) + 'px');
+      const span = rowSpanOf(table, root, columns);
+      if (span > root.clientWidth) root.style.setProperty(table.spanVar, span + 'px');
+      else root.style.removeProperty(table.spanVar);
     }
   }
 
@@ -345,9 +347,7 @@
       const column = columnOfCell(table, root, grip.parentElement);
       // 认不出所属列（列表头被重绘过）→ 留着，由渲染方那边的重绘逻辑接管
       if (!column) continue;
-      // 末列（仅 table 模式）的把手要往里挪：表格右缘顶一个 -4px 的把手会凭空
-      // 多出 4px 横向溢出（见模块头）。普通列反过来要摘掉往里那一档。
-      if (table.mode !== 'table') continue;
+      // 末列的把手要往里挪：右缘顶一个 -4px 的把手会凭空多出 4px 横向溢出。
       const end = column === last;
       if (end !== grip.classList.contains(GRIP_END_CLASS)) grip.remove();
     }
@@ -355,7 +355,7 @@
     columns.forEach((column, index) => {
       const cell = headCellOf(table, root, column);
       if (!cell || cell.querySelector(`:scope > .${GRIP_CLASS}`)) return;
-      cell.insertAdjacentHTML('beforeend', gripHtml(table.mode === 'table' && index === columns.length - 1));
+      cell.insertAdjacentHTML('beforeend', gripHtml(index === columns.length - 1));
     });
   }
 
@@ -410,7 +410,7 @@
     const padding = style
       ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
       : 0;
-    return Math.max(root.clientWidth, fixed + gap + padding);
+    return Math.ceil(fixed + gap + padding);
   }
 
   /**
@@ -560,6 +560,21 @@
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
       else Promise.resolve().then(flush);
     }).observe(root, { childList: true, subtree: true });
+    if (table.spanVar && typeof ResizeObserver === 'function') {
+      let resizePending = false;
+      new ResizeObserver(() => {
+        if (resizePending) return;
+        resizePending = true;
+        const flush = () => {
+          resizePending = false;
+          const span = rowSpanOf(table, root, activeColumns(table));
+          if (span > root.clientWidth) root.style.setProperty(table.spanVar, span + 'px');
+          else root.style.removeProperty(table.spanVar);
+        };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
+        else Promise.resolve().then(flush);
+      }).observe(root);
+    }
   }
 
   /**

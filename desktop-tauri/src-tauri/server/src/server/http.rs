@@ -1187,9 +1187,7 @@ fn mask_api_key_from_headers(headers: &axum::http::HeaderMap) -> Option<String> 
     if chars.len() <= 8 {
         Some("****".to_string())
     } else {
-        let prefix: String = chars[..4].iter().collect();
-        let suffix: String = chars[chars.len() - 4..].iter().collect();
-        Some(format!("{}...{}", prefix, suffix))
+        Some(crate::server::core::api_keys::mask(raw))
     }
 }
 
