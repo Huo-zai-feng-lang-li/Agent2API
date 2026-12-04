@@ -46,11 +46,21 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: 配置 Rust stable 工具链
+        shell: bash
+        run: |
+          rustup toolchain install stable --no-self-update
+          rustup default stable
+      - uses: actions/cache@v4
         with:
-          workspaces: desktop-tauri/src-tauri -> ../../target
-          cache-on-failure: true
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop-tauri/src-tauri/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
       - name: 单元测试
         run: node scripts/cargo-test.mjs
       - name: 检查服务端可执行入口编译
@@ -72,16 +82,23 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
+      - name: 配置 Rust stable 工具链与 llvm-tools
+        shell: bash
+        run: |
+          rustup toolchain install stable --no-self-update
+          rustup default stable
+          rustup component add llvm-tools-preview
+          cargo install --locked cargo-llvm-cov --version 0.9.0
+      - uses: actions/cache@v4
         with:
-          components: llvm-tools-preview
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov@0.9.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop-tauri/src-tauri -> ../../target
-          key: coverage
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop-tauri/src-tauri/target/
+          key: ${{ runner.os }}-coverage-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-coverage-
       - name: 生成覆盖率
         run: |
           node -e "require('node:fs').mkdirSync('target/coverage', { recursive: true })"
