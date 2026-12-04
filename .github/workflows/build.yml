@@ -116,9 +116,86 @@ jobs:
           path: dist-assets/*
           if-no-files-found: error
 
+  android:
+    name: Android 安装包 (.apk)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: desktop-tauri/mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: 安装手机端依赖并同步 Capacitor Android
+        run: |
+          npm --prefix desktop-tauri/mobile ci
+          npm --prefix desktop-tauri/mobile run build:apk
+
+      - name: 还原或生成签名密钥
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ANDROID_DIR="desktop-tauri/mobile/android"
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$ANDROID_DIR/agent2api-release.jks"
+            cat > "$ANDROID_DIR/keystore.properties" <<EOF
+          storeFile=../agent2api-release.jks
+          storePassword=$KEYSTORE_PASS
+          keyAlias=${KEY_ALIAS:-agent2api}
+          keyPassword=${KEY_PASS:-$KEYSTORE_PASS}
+          EOF
+          else
+            echo "⚠️ 未配置 ANDROID_KEYSTORE_BASE64，使用 CI 临时证书签名 APK"
+            PASS="agent2api-ci-temp"
+            keytool -genkeypair -v -keystore "$ANDROID_DIR/agent2api-release.jks" \
+              -alias agent2api -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$PASS" \
+              -dname "CN=Agent2API, O=Agent2API, C=CN"
+            cat > "$ANDROID_DIR/keystore.properties" <<EOF
+          storeFile=../agent2api-release.jks
+          storePassword=$PASS
+          keyAlias=agent2api
+          keyPassword=$PASS
+          EOF
+          fi
+
+      - name: 编译 Release APK
+        working-directory: desktop-tauri/mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: 整理 APK 产物
+        run: |
+          mkdir -p dist-assets
+          VERSION="$(node -p "require('./desktop-tauri/mobile/package.json').version")"
+          APK="$(find desktop-tauri/mobile/android/app/build/outputs/apk/release -name '*.apk' | head -n1)"
+          [ -n "$APK" ] || { echo "未找到 APK 产物"; exit 1; }
+          cp "$APK" "dist-assets/Agent2API-${VERSION}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-assets
+          path: dist-assets/*
+          if-no-files-found: error
+
   release:
     name: 发布 GitHub Release
-    needs: [windows, linux-server]
+    needs: [windows, linux-server, android]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
