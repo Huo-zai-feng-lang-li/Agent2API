@@ -177,7 +177,7 @@ jobs:
         working-directory: desktop-tauri/mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon -Dorg.gradle.java.home="$JAVA_HOME"
 
       - name: 整理 APK 产物
         run: |
@@ -196,6 +196,7 @@ jobs:
   release:
     name: 发布 GitHub Release
     needs: [windows, linux-server, android]
+    if: ${{ always() && (needs.windows.result == 'success' || needs.linux-server.result == 'success' || needs.android.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
