@@ -63,8 +63,20 @@ pub fn trusted_url(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|url| {
         let origin = url.origin().ascii_serialization();
         let allowed_origin = origin == ORIGIN
-            || (origin == CDN_ORIGIN && (url.path().starts_with("/agent2api/") || url.path().starts_with("/advertisements/")));
+            || (origin == CDN_ORIGIN && (url.path().starts_with("/agent2api/") || url.path().starts_with("/advertisements/")))
+            || matches!(
+                url.host_str(),
+                Some(
+                    "api.github.com"
+                        | "github.com"
+                        | "objects.githubusercontent.com"
+                        | "release-assets.githubusercontent.com"
+                        | "github-releases.githubusercontent.com"
+                        | "codeload.github.com"
+                )
+            );
         allowed_origin
+            && url.scheme() == "https"
             && url.username().is_empty()
             && url.password().is_none()
             && url.fragment().is_none()
@@ -74,7 +86,9 @@ pub fn trusted_url(value: &str) -> bool {
 pub fn api_url(value: &str) -> bool {
     trusted_url(value) && url::Url::parse(value).is_ok_and(|url| {
         let origin = url.origin().ascii_serialization();
-        if origin == ORIGIN {
+        if url.host_str() == Some("api.github.com") {
+            url.path().starts_with("/repos/")
+        } else if origin == ORIGIN {
             url.path().starts_with("/api/updates/")
                 || url.path().starts_with("/api/plugins/")
                 || url.path().starts_with("/api/providers/")
@@ -89,6 +103,19 @@ pub fn api_url(value: &str) -> bool {
 pub fn download_url(value: &str) -> bool {
     trusted_url(value) && url::Url::parse(value).is_ok_and(|url| {
         let origin = url.origin().ascii_serialization();
+        if url.host_str() == Some("github.com") {
+            return url.path().starts_with(&format!("/{}/releases/download/", super::DEFAULT_REPO));
+        }
+        if matches!(
+            url.host_str(),
+            Some(
+                "objects.githubusercontent.com"
+                    | "release-assets.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        ) {
+            return true;
+        }
         let valid_path = if origin == ORIGIN {
             url.path().starts_with("/downloads/")
         } else if origin == CDN_ORIGIN {
@@ -110,10 +137,16 @@ pub fn plugin_download_url(value: &str) -> bool {
 }
 
 pub fn release_page(value: &str) -> String {
+    let fallback = format!("https://github.com/{}/releases", super::DEFAULT_REPO);
     if url::Url::parse(value).is_ok_and(|url| {
-        url.origin().ascii_serialization() == ORIGIN && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && ((url.host_str() == Some("github.com")
+                && url.path().starts_with(&format!("/{}/releases", super::DEFAULT_REPO)))
+                || url.origin().ascii_serialization() == ORIGIN)
     }) { value.to_string() }
-    else { format!("{ORIGIN}/downloads") }
+    else { fallback }
 }
 
 pub fn plugin_url(value: &str, id: &str, tag: &str, name: &str) -> bool {
@@ -136,6 +169,11 @@ pub fn installer_url(value: &str, repository: &str, tag: &str, name: &str) -> bo
         return false;
     }
     let Ok(url) = url::Url::parse(value) else { return false; };
+    if url.host_str() == Some("github.com") {
+        let component = |text: &str| url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>();
+        return url.path() == format!("/{repository}/releases/download/{}/{}", component(tag), component(name))
+            || url.path() == format!("/{repository}/releases/download/{tag}/{name}");
+    }
     if url.origin().ascii_serialization() == CDN_ORIGIN {
         let Some(parts) = decoded_segments(&url) else { return false; };
         return matches!(

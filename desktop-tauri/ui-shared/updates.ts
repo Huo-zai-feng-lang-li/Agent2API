@@ -1,10 +1,14 @@
 export const UPDATE_WEBSITE = 'https://agent2api.dev'
 export const UPDATE_CDN = 'https://cdn.agent2api.dev'
+export const UPDATE_GITHUB_ORIGIN = 'https://github.com'
+export const UPDATE_REPO_PREFIX = '/Huo-zai-feng-lang-li/Agent2API/releases'
 
 export function websiteDownloadUrl(value: string): boolean {
   try {
     const url = new URL(value)
-    if (url.username || url.password || url.search || url.hash) return false
+    if (url.username || url.password || url.hash) return false
+    if (url.origin === UPDATE_GITHUB_ORIGIN && url.pathname.startsWith(`${UPDATE_REPO_PREFIX}/download/`)) return true
+    if (url.search) return false
     if (url.origin === UPDATE_WEBSITE) return url.pathname.startsWith('/downloads/')
     if (url.origin === UPDATE_CDN) {
       return url.pathname.startsWith('/agent2api/installers/') || url.pathname.startsWith('/agent2api/plugins/')
@@ -14,12 +18,15 @@ export function websiteDownloadUrl(value: string): boolean {
 }
 
 export function updatePageUrl(value?: string | null): string {
-  if (!value) return `${UPDATE_WEBSITE}/downloads`
+  const defaultPage = `${UPDATE_GITHUB_ORIGIN}${UPDATE_REPO_PREFIX}`
+  if (!value) return defaultPage
   try {
     const url = new URL(value)
-    return url.origin === UPDATE_WEBSITE && !url.username && !url.password
-      && !url.hash ? url.href : `${UPDATE_WEBSITE}/downloads`
-  } catch { return `${UPDATE_WEBSITE}/downloads` }
+    if (url.username || url.password || url.hash) return defaultPage
+    if (url.origin === UPDATE_GITHUB_ORIGIN && url.pathname.startsWith(UPDATE_REPO_PREFIX)) return url.href
+    if (url.origin === UPDATE_WEBSITE) return url.href
+    return defaultPage
+  } catch { return defaultPage }
 }
 
 export type ForceUpdatePolicy = { required: boolean; minimumVersion: string; targetVersion: string; message: string; source?: string }

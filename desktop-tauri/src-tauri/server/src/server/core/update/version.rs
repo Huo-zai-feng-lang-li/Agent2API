@@ -16,14 +16,14 @@ use serde_json::Value;
 
 use crate::server::config::UpdateChannels;
 
-/// 官网发布策略尚未取得时使用的产物标识；所有查询仍通过官网。
-pub const DEFAULT_REPO: &str = "Agent2Builder/agent2api-releases";
+/// 默认更新源仓库（用户自有 GitHub 仓库）。
+pub const DEFAULT_REPO: &str = "Huo-zai-feng-lang-li/Agent2API";
 
-/// 项目主页与开源链接不属于更新来源。
-pub const SOURCE_REPO: &str = "aimod-cc/Agent2API";
+/// 项目主页与开源链接。
+pub const SOURCE_REPO: &str = "Huo-zai-feng-lang-li/Agent2API";
 
 pub fn api_base() -> &'static str {
-    super::website::API_BASE
+    "https://api.github.com"
 }
 
 /// 安装包体积上限：只用于拦明显异常的响应，避免把磁盘写满（Node 版 600MB）

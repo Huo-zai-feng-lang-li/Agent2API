@@ -49,40 +49,20 @@ impl AppIndex {
 }
 
 pub fn cached() -> AppIndex {
-    task_state::read(TRUSTED_KEY).ok().and_then(|state| state.value)
-        .and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
+    let stored: AppIndex = task_state::read(TRUSTED_KEY)
+        .ok()
+        .and_then(|state| state.value)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    if stored.repo == DEFAULT_REPO {
+        stored
+    } else {
+        AppIndex::default()
+    }
 }
 
 pub async fn resolve() -> AppIndex {
-    let previous = cached();
-    let fallback = format!("{}/app.json", super::website::API_BASE);
-    let response = match super::website::fetch_json_with_fallback(super::website::CDN_APP_INDEX_URL, &fallback, 15_000).await {
-        Ok(response) if response.status.is_success() => response,
-        _ => return previous,
-    };
-    let Some(index) = parse(&response.value) else { return previous; };
+    let index = AppIndex::default();
     let _ = task_state::store_value(TRUSTED_KEY, json!(index));
     index
-}
-
-fn parse(value: &Value) -> Option<AppIndex> {
-    if value.get("schema").and_then(Value::as_u64) != Some(1) { return None; }
-    let index: AppIndex = serde_json::from_value(value.get("app")?.clone()).ok()?;
-    if !is_repo_slug(&index.repo) { return None; }
-    for rule in [&index.force_update.stable, &index.force_update.beta] {
-        if rule.message.chars().count() > 2000 { return None; }
-        if let Some(minimum) = rule.minimum_version.as_deref().filter(|value| !value.is_empty()) {
-            if compare_versions(minimum, minimum).is_none() { return None; }
-            if let Some(target) = rule.target_version.as_deref().filter(|value| !value.is_empty()) {
-                if compare_versions(target, minimum).is_none_or(|order| order < 0) { return None; }
-            }
-        }
-    }
-    Some(index)
-}
-
-fn is_repo_slug(value: &str) -> bool {
-    let mut parts = value.split('/');
-    let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else { return false; };
-    [owner, repo].iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
 }
