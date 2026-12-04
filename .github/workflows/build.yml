@@ -200,6 +200,7 @@ jobs:
       - name: 编译 Release APK
         working-directory: desktop-tauri/mobile/android
         run: |
+          sed -i 's|mirrors.cloud.tencent.com/gradle|services.gradle.org/distributions|g' gradle/wrapper/gradle-wrapper.properties
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon -Dorg.gradle.java.home="$JAVA_HOME"
 
