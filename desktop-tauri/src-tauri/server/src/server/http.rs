@@ -274,6 +274,11 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/stats/requests/raw",
             get(api::stats_api::stats_request_raw),
         )
+        // 按需对单条请求的对话内容进行 AI 总结（不落库、不写请求日志）
+        .route(
+            "/api/stats/requests/summarize",
+            post(api::stats_summarize::stats_request_summarize),
+        )
         // 手动终止一条在途请求（详情弹窗的「终止请求」按钮）。POST 且同样
         // 排在通配之前 —— 顺序理由与上面两条相同
         .route(

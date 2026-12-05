@@ -42,6 +42,7 @@ import {
   TonalChip,
 } from '../ui/components'
 import { GlyphIcon } from '../ui/icons'
+import { RequestConversationPreview } from './RequestConversationPreview'
 
 /* ─── 1. 服务器管理抽屉 ──────────────────────────────────── */
 
@@ -374,6 +375,9 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
             >
               {selected.error}
             </div>
+          ) : null}
+          {selected.id ? (
+            <RequestConversationPreview requestId={selected.id} rowId={selected.rowId} />
           ) : null}
         </CommonCard>
       ) : entries.length === 0 ? (

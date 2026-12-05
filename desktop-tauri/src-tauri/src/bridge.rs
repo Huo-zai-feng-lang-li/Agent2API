@@ -901,6 +901,7 @@ const BRIDGE_JS: &str = r#"
     getStatsRequestRaw: (id, rowId) => call('GET', '/api/stats/requests/raw' + toQuery(
       id && typeof id === 'object' ? id : { id, rowId }
     )),
+    summarizeStatsRequest: (payload) => call('POST', '/api/stats/requests/summarize', payload),
     // 手动终止一条**在途**请求（详情弹窗的「终止请求」按钮）：
     // 受理 `{success:true,terminated:true}`；不在进行中给 404（已结束 /
     // 上次启动遗留的进行中行），前端据此提示刷新列表

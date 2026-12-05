@@ -13,6 +13,77 @@ const INITIAL_VISIBLE_ITEMS = 12
 const LOAD_MORE_STEP = 20
 const TOP_SCROLL_THRESHOLD_PX = 140
 const MAX_FULL_HTML_CHARS = 96000
+const ROLE_FILTER_STORAGE_KEY = 'wb.requestPreviewRoleFilter'
+const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v1'
+const SUMMARY_CACHE_LIMIT = 40
+
+type RoleFilter = 'all' | 'user' | 'assistant'
+
+type SummaryCacheEntry = {
+  summary: string
+  model?: string
+  resolvedModel?: string
+  ts: number
+}
+
+const memorySummaryCache = new Map<string, SummaryCacheEntry>()
+
+function loadSavedRoleFilter(): RoleFilter {
+  try {
+    const val = window.localStorage.getItem(ROLE_FILTER_STORAGE_KEY)
+    if (val === 'user' || val === 'assistant' || val === 'all') return val
+  } catch { /* ignore */ }
+  return 'all'
+}
+
+function saveRoleFilter(next: RoleFilter) {
+  try {
+    window.localStorage.setItem(ROLE_FILTER_STORAGE_KEY, next)
+  } catch { /* ignore */ }
+}
+
+function readSummaryCache(cacheKey: string): SummaryCacheEntry | null {
+  const mem = memorySummaryCache.get(cacheKey)
+  if (mem) return mem
+  try {
+    const raw = window.localStorage.getItem(SUMMARY_CACHE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, SummaryCacheEntry>
+    const hit = parsed?.[cacheKey]
+    if (hit && typeof hit.summary === 'string' && hit.summary) {
+      memorySummaryCache.set(cacheKey, hit)
+      return hit
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
+function writeSummaryCache(cacheKey: string, entry: SummaryCacheEntry) {
+  memorySummaryCache.set(cacheKey, entry)
+  try {
+    const raw = window.localStorage.getItem(SUMMARY_CACHE_STORAGE_KEY)
+    const map: Record<string, SummaryCacheEntry> = raw ? JSON.parse(raw) : {}
+    map[cacheKey] = entry
+    const keys = Object.keys(map)
+    if (keys.length > SUMMARY_CACHE_LIMIT) {
+      keys.sort((a, b) => (map[a]?.ts || 0) - (map[b]?.ts || 0))
+      for (const oldKey of keys.slice(0, keys.length - SUMMARY_CACHE_LIMIT)) {
+        delete map[oldKey]
+      }
+    }
+    window.localStorage.setItem(SUMMARY_CACHE_STORAGE_KEY, JSON.stringify(map))
+  } catch { /* ignore */ }
+}
+
+function classifyPreviewItem(item: PreviewItem): 'user' | 'assistant' | 'other' {
+  if (item.kind === 'response') return 'assistant'
+  if (item.kind === 'message') {
+    const role = String(item.message?.role || 'user').toLowerCase()
+    if (role === 'assistant') return 'assistant'
+    if (role === 'user' || !role) return 'user'
+  }
+  return 'other'
+}
 
 type PreviewItem =
   | { id: string; kind: 'system'; text: string }
@@ -193,21 +264,34 @@ export function PreviewPane({
   localDirect = false,
   active = true,
   requestKey = '',
+  requestId = '',
+  rowId,
   scrollContainerRef,
   onRetry,
+  onSummarize,
 }: {
   state: RawState
   localDirect?: boolean
   active?: boolean
   requestKey?: string
+  requestId?: string
+  rowId?: number
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>
   onRetry?: () => void
+  onSummarize?: (payload: { id: string; rowId?: number; focus?: RoleFilter }) => Promise<{ summary?: string; model?: string; resolvedModel?: string }>
 }) {
   const body = typeof state === 'object' && state !== null && 'body' in state ? state.body : null
   const [parsing, setParsing] = React.useState(false)
   const [parsed, setParsed] = React.useState<ParsedConversation | null>(null)
   const [legacyHtml, setLegacyHtml] = React.useState('')
   const [visibleCount, setVisibleCount] = React.useState(INITIAL_VISIBLE_ITEMS)
+  const [roleFilter, setRoleFilter] = React.useState<RoleFilter>(loadSavedRoleFilter)
+
+  const [summaryLoading, setSummaryLoading] = React.useState(false)
+  const [summaryEntry, setSummaryEntry] = React.useState<SummaryCacheEntry | null>(null)
+  const [summaryError, setSummaryError] = React.useState('')
+  const [summaryCollapsed, setSummaryCollapsed] = React.useState(false)
+  const summarySeqRef = React.useRef(0)
 
   const anchoredKeyRef = React.useRef('')
   const prependAnchorRef = React.useRef<PrependAnchor | null>(null)
@@ -215,6 +299,57 @@ export function PreviewPane({
   const loadingMoreRef = React.useRef(false)
   const lastScrollTopRef = React.useRef(0)
   const lastItemRef = React.useRef<HTMLDivElement | null>(null)
+
+  const summaryCacheKey = requestId ? `${requestId}:${roleFilter}` : ''
+
+  React.useEffect(() => {
+    summarySeqRef.current += 1
+    setSummaryLoading(false)
+    setSummaryError('')
+    setSummaryCollapsed(false)
+    setSummaryEntry(summaryCacheKey ? readSummaryCache(summaryCacheKey) : null)
+  }, [summaryCacheKey, requestKey])
+
+  const handleRoleChange = React.useCallback((next: RoleFilter) => {
+    setRoleFilter(next)
+    saveRoleFilter(next)
+    anchoredKeyRef.current = ''
+    prependAnchorRef.current = null
+    loadingMoreRef.current = false
+    setVisibleCount(INITIAL_VISIBLE_ITEMS)
+  }, [])
+
+  const runSummarize = React.useCallback(async () => {
+    if (!requestId || !onSummarize || summaryLoading) return
+    const seq = ++summarySeqRef.current
+    setSummaryLoading(true)
+    setSummaryError('')
+    setSummaryCollapsed(false)
+    try {
+      const res = await onSummarize({ id: requestId, rowId, focus: roleFilter })
+      if (summarySeqRef.current !== seq) return
+      const text = typeof res?.summary === 'string' ? res.summary.trim() : ''
+      if (!text) {
+        setSummaryError(t('模型未返回有效总结'))
+      } else {
+        const entry: SummaryCacheEntry = {
+          summary: text,
+          model: typeof res?.model === 'string' ? res.model : undefined,
+          resolvedModel: typeof res?.resolvedModel === 'string' ? res.resolvedModel : undefined,
+          ts: Date.now(),
+        }
+        if (summaryCacheKey) writeSummaryCache(summaryCacheKey, entry)
+        setSummaryEntry(entry)
+      }
+    } catch (error) {
+      if (summarySeqRef.current !== seq) return
+      setSummaryError(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (summarySeqRef.current === seq) {
+        setSummaryLoading(false)
+      }
+    }
+  }, [onSummarize, requestId, roleFilter, rowId, summaryCacheKey, summaryLoading])
 
   React.useEffect(() => {
     anchoredKeyRef.current = ''
@@ -265,13 +400,31 @@ export function PreviewPane({
     setParsing(false)
   }, [body, requestKey])
 
-  const totalItems = parsed?.items.length || 0
+  const roleCounts = React.useMemo(() => {
+    const items = parsed?.items || []
+    let user = 0
+    let assistant = 0
+    for (const item of items) {
+      const kind = classifyPreviewItem(item)
+      if (kind === 'user') user += 1
+      else if (kind === 'assistant') assistant += 1
+    }
+    return { all: items.length, user, assistant }
+  }, [parsed])
+
+  const filteredItems = React.useMemo(() => {
+    const items = parsed?.items || []
+    if (roleFilter === 'all') return items
+    return items.filter(item => classifyPreviewItem(item) === roleFilter)
+  }, [parsed, roleFilter])
+
+  const totalItems = filteredItems.length
   const clampedVisible = Math.min(totalItems, Math.max(INITIAL_VISIBLE_ITEMS, visibleCount))
   const startIndex = Math.max(0, totalItems - clampedVisible)
   const hiddenCount = startIndex
   const visibleItems = React.useMemo(
-    () => (parsed ? parsed.items.slice(startIndex) : []),
-    [parsed, startIndex],
+    () => filteredItems.slice(startIndex),
+    [filteredItems, startIndex],
   )
 
   const loadMoreEarlier = React.useCallback(() => {
@@ -398,6 +551,11 @@ export function PreviewPane({
 
   const sourceFile = typeof body?.sourceFile === 'string' ? body.sourceFile : ''
   const nextStep = Math.min(LOAD_MORE_STEP, hiddenCount)
+  const filterOptions: ReadonlyArray<{ id: RoleFilter; label: string; count: number }> = [
+    { id: 'all', label: t('全部'), count: roleCounts.all },
+    { id: 'user', label: t('仅用户'), count: roleCounts.user },
+    { id: 'assistant', label: t('仅回复'), count: roleCounts.assistant },
+  ]
 
   return (
     <div className='min-w-0'>
@@ -415,30 +573,125 @@ export function PreviewPane({
         <div className='mb-2 text-[11.5px] text-warning'>{t('旧版本保存的正文可能已截断，无法恢复缺失内容')}</div>
       ) : null}
 
-      {hasStructured ? (
-        <div className='cv'>
-          {hiddenCount > 0 ? (
-            <div className='flex justify-center pb-1'>
-              <Button
-                type='button'
-                variant='outline'
-                size='xs'
-                onClick={loadMoreEarlier}
-              >
-                {t('加载更早 {step} 条（还有 {count} 条）', { step: nextStep, count: hiddenCount })}
-              </Button>
+      <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2/80 px-2.5 py-1.5'>
+        {hasStructured ? (
+          <div className='inline-flex items-center gap-1 rounded-md bg-surface-1 p-0.5 border border-border/60'>
+            {filterOptions.map(opt => {
+              const activeOpt = roleFilter === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type='button'
+                  onClick={() => handleRoleChange(opt.id)}
+                  className={`rounded px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
+                    activeOpt
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {opt.label}
+                  <span className={`ml-1 font-mono text-[10.5px] ${activeOpt ? 'opacity-90' : 'opacity-65'}`}>
+                    {opt.count}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        ) : <div />}
+
+        {requestId && onSummarize ? (
+          <div className='inline-flex items-center gap-1.5'>
+            <Button
+              type='button'
+              variant={summaryEntry ? 'outline' : 'secondary'}
+              size='xs'
+              disabled={summaryLoading}
+              onClick={() => { void runSummarize() }}
+            >
+              {summaryLoading ? (
+                <>
+                  <Spinner className='mr-1 size-3' />
+                  {t('总结中…')}
+                </>
+              ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {(summaryLoading || summaryError || summaryEntry) ? (
+        <div className='mb-3 rounded-md border border-primary/25 bg-primary/5 px-3 py-2.5 text-xs'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <div className='flex items-center gap-2 font-medium text-foreground'>
+              <span>{t('AI 对话总结')}</span>
+              {summaryEntry?.resolvedModel || summaryEntry?.model ? (
+                <span className='rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground border border-border/60'>
+                  {summaryEntry.resolvedModel || summaryEntry.model}
+                </span>
+              ) : null}
+            </div>
+            <div className='inline-flex items-center gap-1'>
+              {summaryEntry?.summary ? <MemoryCopyButton text={summaryEntry.summary} /> : null}
+              {summaryEntry?.summary ? (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='xs'
+                  onClick={() => setSummaryCollapsed(prev => !prev)}
+                >
+                  {summaryCollapsed ? t('展开') : t('收起')}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {summaryLoading && !summaryEntry ? (
+            <div className='mt-2 flex items-center gap-2 text-muted-foreground'>
+              <Spinner className='size-3.5' />
+              <span>{t('正在提炼本次对话要点…')}</span>
             </div>
           ) : null}
-          {visibleItems.map((item, idx) => (
-            <div
-              key={item.id}
-              ref={idx === visibleItems.length - 1 ? lastItemRef : undefined}
-              className='min-w-0'
-            >
-              <ConversationItemView item={item} />
+
+          {summaryError ? (
+            <div className='mt-1.5 text-danger'>{summaryError}</div>
+          ) : null}
+
+          {summaryEntry?.summary && !summaryCollapsed ? (
+            <div className='mt-2 whitespace-pre-wrap leading-relaxed text-foreground/95'>
+              {summaryEntry.summary}
             </div>
-          ))}
+          ) : null}
         </div>
+      ) : null}
+
+      {hasStructured ? (
+        filteredItems.length === 0 ? (
+          <RequestEmpty text={t('当前筛选条件下没有可展示的对话')} />
+        ) : (
+          <div className='cv'>
+            {hiddenCount > 0 ? (
+              <div className='flex justify-center pb-1'>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='xs'
+                  onClick={loadMoreEarlier}
+                >
+                  {t('加载更早 {step} 条（还有 {count} 条）', { step: nextStep, count: hiddenCount })}
+                </Button>
+              </div>
+            ) : null}
+            {visibleItems.map((item, idx) => (
+              <div
+                key={item.id}
+                ref={idx === visibleItems.length - 1 ? lastItemRef : undefined}
+                className='min-w-0'
+              >
+                <ConversationItemView item={item} />
+              </div>
+            ))}
+          </div>
+        )
       ) : (
         <HtmlContent html={legacyHtml} />
       )}

@@ -2455,6 +2455,9 @@ pub fn shim_js() -> &'static str {
         id && typeof id === 'object' ? id : { id: id, rowId: rowId }
       ));
     },
+    summarizeStatsRequest: function (payload) {
+      return call('POST', '/api/stats/requests/summarize', payload);
+    },
     // 掐掉一条在途请求（请求日志的「终止」与模型测试弹窗共用；桌面壳的
     // invoke 没有 abort，这是前端唯一能中止在途请求的手段）。
     // ★ 与上面两条 ZCode 令牌池同一类补齐：桌面端有这个桥接方法、web 端漏了，

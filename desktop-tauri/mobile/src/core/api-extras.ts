@@ -280,6 +280,37 @@ export function fetchRequestDetail(
   return apiCall<RequestRow>(`/api/stats/requests/detail?${query.toString()}`, { signal })
 }
 
+export type RequestRawBody = {
+  id: string
+  requestBody: string
+  responseBody: string
+  truncated?: boolean
+  liveLocal?: boolean
+  sourceFile?: string
+}
+
+export function fetchRequestRaw(
+  params: { id: string; rowId?: number },
+  signal?: AbortSignal,
+): Promise<RequestRawBody> {
+  const query = new URLSearchParams()
+  query.set('id', params.id)
+  if (params.rowId) query.set('rowId', String(params.rowId))
+  return apiCall<RequestRawBody>(`/api/stats/requests/raw?${query.toString()}`, { signal })
+}
+
+export function summarizeRequest(payload: {
+  id: string
+  rowId?: number
+  model?: string
+  focus?: 'all' | 'user' | 'assistant'
+}): Promise<{ success: boolean; summary: string; model?: string; resolvedModel?: string }> {
+  return apiCall('/api/stats/requests/summarize', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
 export function clearRequests(mode: 'raw' | 'all' = 'all'): Promise<unknown> {
   return apiCall(`/api/stats/requests?mode=${mode}`, { method: 'DELETE' })
 }

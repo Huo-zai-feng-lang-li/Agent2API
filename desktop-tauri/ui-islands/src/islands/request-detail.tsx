@@ -47,6 +47,7 @@ type SharedWindow = {
   workbuddyDesktop?: {
     getStatsRequestDetail?: (query: { rowId?: number; id?: string; ts?: number }) => Promise<unknown>
     getStatsRequestRaw(id: string, rowId?: number): Promise<unknown>
+    summarizeStatsRequest?: (payload: { id: string; rowId?: number; model?: string; focus?: string }) => Promise<unknown>
     getDebugTraffic(id: string): Promise<unknown>
     terminateStatsRequest(id: string): Promise<unknown>
   }
@@ -476,8 +477,15 @@ function RequestDetail({
                     localDirect={detailRow?.origin === 'local_direct'}
                     active={active === 'preview'}
                     requestKey={requestKey}
+                    requestId={String(detailRow?.id || '')}
+                    rowId={typeof detailRow?.rowId === 'number' && detailRow.rowId > 0 ? detailRow.rowId : undefined}
                     scrollContainerRef={bodyRef}
                     onRetry={() => { void loadRaw() }}
+                    onSummarize={(payload) => {
+                      const fn = api().summarizeStatsRequest
+                      if (!fn) return Promise.reject(new Error(t('当前版本暂不支持 AI 总结')))
+                      return fn(payload) as Promise<{ summary?: string; model?: string; resolvedModel?: string }>
+                    }}
                   />
                 </DetailErrorBoundary>
               </section>
