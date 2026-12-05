@@ -808,6 +808,25 @@ Function .onInstSuccess
         ${Else}
           Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
         ${EndIf}
+      ${Else}
+        ; RunAsUser 在提权边界下可能静默失败且不置位 NSIS Errors：
+        ; 等待片刻后检测主程序是否真正存活，未存活则依次用 explorer.exe（普通权限）与直接 Exec 兜底。
+        Sleep 800
+        nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+        Pop $R1
+        ${If} $R1 <> 0
+          ${If} $R0 != ""
+            Exec '"$INSTDIR\${MAINBINARYNAME}.exe" $R0'
+          ${Else}
+            Exec '"$WINDIR\explorer.exe" "$INSTDIR\${MAINBINARYNAME}.exe"'
+            Sleep 800
+            nsis_tauri_utils::FindProcess "${MAINBINARYNAME}.exe"
+            Pop $R1
+            ${If} $R1 <> 0
+              Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}

@@ -369,10 +369,22 @@ function AssistantPage() {
     setFiles(prev => prev.filter((_, i) => i !== index))
   }, [setFiles])
   const handleComposerSend = React.useCallback((text: string) => {
+    nearBottomRef.current = true
+    setShowScrollBottom(false)
     void send(text, imagesRef.current, filesRef.current)
+    requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight
+    })
   }, [send])
   const handleQuickSend = React.useCallback((text: string) => {
+    nearBottomRef.current = true
+    setShowScrollBottom(false)
     void send(text, [], [])
+    requestAnimationFrame(() => {
+      const el = scrollRef.current
+      if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight
+    })
   }, [send])
   const handleConfirmTool = React.useCallback((run: boolean) => {
     void resolveConfirm(run)
