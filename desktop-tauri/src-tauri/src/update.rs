@@ -267,8 +267,8 @@ fn launch_installer_elevated(path: &Path, silent: bool) -> Result<(), String> {
     // runas = 提权启动；安装包自身带 requireAdministrator 清单
     let operation = to_wide("runas");
     let file = to_wide(&shell_path(path));
-    // /S 静默，/R 装完自动重启（与改动前的行为一致）
-    let parameters = if silent { to_wide("/S /R") } else { to_wide("") };
+    // /S 静默，/UPDATE 走更新分支（跳过 WebView2 重复检查），/R 装完自动重启
+    let parameters = if silent { to_wide("/S /UPDATE /R") } else { to_wide("") };
     let directory = path
         .parent()
         .map(|dir| to_wide(&shell_path(dir)))

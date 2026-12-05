@@ -42,6 +42,7 @@ import {
   type AssistantModelView, type ModelProviderRow,
 } from '../../../ui-shared/assistant-read-models'
 import { CAPABILITY_KEYS } from '../../../ui-shared/model-capability'
+import { createGatewayTools } from './assistant-gateway-tools'
 
 export type { ModelOption } from './assistant-models'
 
@@ -594,6 +595,7 @@ const importAccount = createAccountImportTool({
   refresh: refreshApp,
 }, t)
 const ACCOUNT_IMPORT_META = accountImportMeta(t)
+const gatewayTools = createGatewayTools({ refresh: refreshApp })
 
 /** 全部工具（顺序 = 设置页清单顺序：只读在前，改动在后，高危最后） */
 export const ASSISTANT_TOOLS: AssistantTool[] = [
@@ -601,6 +603,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
   readAttachment,
   listModels,
   listAccountBalance,
+  ...gatewayTools.readTools,
   setModelEnabled,
   setModelMapping,
   setModelCapability,
@@ -608,6 +611,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
   ...ASSISTANT_IMAGE_TOOLS,
   ...ASSISTANT_ACCOUNT_TOOLS,
   importAccount,
+  ...gatewayTools.writeTools,
 ]
 
 export function toolById(id: string): AssistantTool | undefined {
@@ -638,6 +642,7 @@ export const TOOL_META: Array<{ id: string; label: string; desc: string; tag?: '
   { id: 'set_account_order', label: t('调整账号优先级'), desc: t('改账号在全局队列里的名次，决定主备与切换顺序。') },
   { id: 'set_account_enabled', label: t('启用 / 禁用账号'), desc: t('禁用会把账号移出转发队列，线路可能因此断供。'), tag: 'danger' },
   ...ACCOUNT_IMPORT_META,
+  ...gatewayTools.meta,
 ]
 
 export { errorText }

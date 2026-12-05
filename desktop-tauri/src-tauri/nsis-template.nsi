@@ -797,7 +797,18 @@ Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} ${Errors}
+        StrCpy $R0 ""
+      ${EndIf}
+      ClearErrors
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+      ${If} ${Errors}
+        ${If} $R0 != ""
+          Exec '"$INSTDIR\${MAINBINARYNAME}.exe" $R0'
+        ${Else}
+          Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd
