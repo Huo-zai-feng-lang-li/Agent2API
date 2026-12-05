@@ -10,11 +10,22 @@ final class ApkUpdateConnection {
     static boolean isWebsiteAsset(URL url) {
         if (!"https".equals(url.getProtocol())
             || (url.getPort() != -1 && url.getPort() != 443)
-            || url.getUserInfo() != null || url.getQuery() != null || url.getRef() != null) {
+            || url.getUserInfo() != null || url.getRef() != null) {
             return false;
         }
         String host = url.getHost();
         String path = url.getPath();
+        if ("github.com".equalsIgnoreCase(host)) {
+            return path.startsWith("/Huo-zai-feng-lang-li/Agent2API/releases/download/");
+        }
+        if ("objects.githubusercontent.com".equalsIgnoreCase(host)
+            || "release-assets.githubusercontent.com".equalsIgnoreCase(host)
+            || "github-releases.githubusercontent.com".equalsIgnoreCase(host)) {
+            return true;
+        }
+        if (url.getQuery() != null) {
+            return false;
+        }
         if ("agent2api.dev".equalsIgnoreCase(host)) return path.startsWith("/downloads/");
         if ("cdn.agent2api.dev".equalsIgnoreCase(host)) return path.startsWith("/agent2api/installers/");
         return false;
