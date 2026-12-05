@@ -9,11 +9,15 @@ export const APP_VERSION: string =
 
 const UPDATE_WEBSITE = 'https://agent2api.dev'
 const UPDATE_CDN = 'https://cdn.agent2api.dev'
+const UPDATE_GITHUB_ORIGIN = 'https://github.com'
+const UPDATE_REPO_PREFIX = '/Huo-zai-feng-lang-li/Agent2API/releases'
 
 function isAllowedWebsiteDownload(value: string): boolean {
   try {
     const url = new URL(value)
-    if (url.username || url.password || url.search || url.hash) return false
+    if (url.username || url.password || url.hash) return false
+    if (url.origin === UPDATE_GITHUB_ORIGIN && url.pathname.startsWith(`${UPDATE_REPO_PREFIX}/download/`)) return true
+    if (url.search) return false
     if (url.origin === UPDATE_WEBSITE) return url.pathname.startsWith('/downloads/')
     if (url.origin === UPDATE_CDN) {
       return (
@@ -35,15 +39,20 @@ export function resolveUpdatePageUrl(
     prerelease?: boolean
   },
 ): string {
+  const defaultPage = `${UPDATE_GITHUB_ORIGIN}${UPDATE_REPO_PREFIX}`
   let target: URL
   try {
-    const parsed = value ? new URL(value) : new URL(`${UPDATE_WEBSITE}/downloads`)
+    const parsed = value ? new URL(value) : new URL(defaultPage)
     target =
-      parsed.origin === UPDATE_WEBSITE && !parsed.username && !parsed.password && !parsed.hash
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.hash &&
+      ((parsed.origin === UPDATE_GITHUB_ORIGIN && parsed.pathname.startsWith(UPDATE_REPO_PREFIX)) ||
+        parsed.origin === UPDATE_WEBSITE)
         ? parsed
-        : new URL(`${UPDATE_WEBSITE}/downloads`)
+        : new URL(defaultPage)
   } catch {
-    target = new URL(`${UPDATE_WEBSITE}/downloads`)
+    target = new URL(defaultPage)
   }
   if (target.pathname === '/downloads' || target.pathname === '/downloads/') {
     if (

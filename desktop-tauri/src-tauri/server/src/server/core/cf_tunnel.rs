@@ -425,9 +425,10 @@ where
         }
         if trimmed.contains("Registered tunnel connection") {
             guard.last_error = None;
-        } else if trimmed.contains(" ERR ")
+        } else if (trimmed.contains(" ERR ")
             || trimmed.contains("Unauthorized:")
-            || trimmed.contains("failed to ")
+            || trimmed.contains("failed to "))
+            && !is_transient_request_error(trimmed)
         {
             guard.last_error = Some(trimmed.to_string());
         }
@@ -436,6 +437,17 @@ where
         }
         guard.logs.push_back(trimmed.to_string());
     }
+}
+
+fn is_transient_request_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("context canceled")
+        || lower.contains("client disconnected")
+        || lower.contains("request failed")
+        || lower.contains("stream error")
+        || lower.contains("incoming request ended")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset by peer")
 }
 
 fn extract_trycloudflare_url(line: &str) -> Option<String> {

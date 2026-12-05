@@ -160,12 +160,12 @@ function renderGeoPortrait(country?: string | null, geo?: IpGeoInfo | null) {
     : []
 
   return (
-    <div className='flex min-w-[170px] flex-col gap-1'>
+    <div className='flex min-w-[168px] flex-col gap-1'>
       <div className='flex flex-wrap items-center gap-1.5'>
         <span className='text-[12px] font-medium text-[var(--text)]'>{location}</span>
         {riskScore && (
           <span
-            className={`inline-flex items-center rounded border px-1.5 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}
+            className={`inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}
           >
             {riskScore === '低' || riskScore === '中' || riskScore === '高' || riskScore === '极高'
               ? t('{level}风险', { level: riskScore })
@@ -174,12 +174,16 @@ function renderGeoPortrait(country?: string | null, geo?: IpGeoInfo | null) {
         )}
       </div>
       {(ispText || riskTags.length > 0) && (
-        <div className='flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-3)]' title={geo?.riskDetail || undefined}>
-          {ispText && <span className='truncate max-w-[200px]'>{ispText}</span>}
+        <div className='flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-3)]'>
+          {ispText && (
+            <span className='inline-flex items-center rounded bg-[var(--surface-inset)] px-1.5 py-0.5 text-[10px] leading-tight text-[var(--text-2)]'>
+              {ispText}
+            </span>
+          )}
           {riskTags.slice(0, 2).map(tag => (
             <span
               key={tag}
-              className='inline-flex items-center rounded border border-[var(--border)] bg-[var(--surface-inset)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-2)]'
+              className='inline-flex items-center rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px] leading-tight text-[var(--text-3)]'
             >
               {tag}
             </span>
@@ -219,7 +223,8 @@ function showToast(msg: string, kind: 'ok' | 'err' | 'warn' = 'ok'): void {
 }
 
 async function securityFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const base = (host().wbPortPanel?.gatewayBase?.() || '').replace(/\/+$/, '')
+  const isWeb = (host().workbuddyDesktop as { platform?: string } | undefined)?.platform === 'web'
+  const base = isWeb ? '' : (host().wbPortPanel?.gatewayBase?.() || '').replace(/\/+$/, '')
   const creds = (await host().workbuddyDesktop?.directCredentials?.()) || {}
   const headers: Record<string, string> = {
     ...creds,
@@ -228,7 +233,7 @@ async function securityFetch<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const resp = await fetch(`${base}${path}`, {
     ...init,
-    credentials: base ? 'omit' : 'include',
+    credentials: 'same-origin',
     headers,
   })
   const text = await resp.text()
@@ -550,13 +555,13 @@ function SecurityApp() {
         <Card className='p-3'>
           <div className='text-[11px] text-[var(--text-3)]'>{t('Cloudflare 隧道')}</div>
           <div className='mt-1 flex items-center gap-2'>
-            <Badge variant={tunnelStatus?.lastError ? 'destructive' : isTunnelActive ? 'success' : 'outline'}>
-              {tunnelStatus?.lastError
-                ? t('连接异常')
-                : tunnelStatus?.state === 'running'
-                  ? t('运行中')
-                  : tunnelStatus?.state === 'starting'
-                    ? t('启动中')
+            <Badge variant={tunnelStatus?.state === 'running' ? 'success' : tunnelStatus?.lastError || tunnelStatus?.state === 'error' ? 'destructive' : 'outline'}>
+              {tunnelStatus?.state === 'running'
+                ? t('运行中')
+                : tunnelStatus?.state === 'starting'
+                  ? t('启动中')
+                  : tunnelStatus?.lastError || tunnelStatus?.state === 'error'
+                    ? t('连接异常')
                     : t('未运行')}
             </Badge>
             {tunnelStatus?.publicUrl ? (
@@ -583,19 +588,19 @@ function SecurityApp() {
               const s = g?.riskScore?.trim()
               if (s === '高' || s === '极高') dist.high++
               else if (s === '中') dist.medium++
-              else if (s === '低') dist.low++
+              else if (s === '低' || (g && Boolean(g.isp?.trim() || g.scene?.trim() || g.country?.trim()))) dist.low++
               else dist.unknown++
             }
             const totalIps = Math.max(seenIps.size, 1)
-            const topList = (stats?.topIps || []).slice(0, 6)
+            const topList = (stats?.topIps || []).slice(0, 5)
             return (
-              <div className='grid grid-cols-1 gap-3 lg:grid-cols-12'>
-                <Card className='p-4 lg:col-span-5'>
-                  <div className='flex items-center justify-between'>
+              <div className='flex flex-col gap-3'>
+                <Card className='p-4'>
+                  <div className='flex flex-wrap items-center justify-between gap-2'>
                     <div className='text-[13px] font-semibold'>{t('IP 风险画像分布')}</div>
                     <span className='text-[11px] text-[var(--text-3)]'>{t('覆盖 {n} 个活跃 IP', { n: seenIps.size })}</span>
                   </div>
-                  <div className='mt-3 flex h-3 w-full overflow-hidden rounded-full bg-[var(--surface-inset)]'>
+                  <div className='mt-2.5 flex h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-inset)]'>
                     {dist.high > 0 && (
                       <div
                         className='h-full bg-rose-500 transition-all'
@@ -625,48 +630,48 @@ function SecurityApp() {
                       />
                     )}
                   </div>
-                  <div className='mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4'>
-                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                  <div className='mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4'>
+                    <div className='flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-1.5'>
                       <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
                         <span className='h-2 w-2 rounded-full bg-rose-500' />
                         <span>{t('高风险')}</span>
                       </div>
-                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-rose-500'>{dist.high}</div>
+                      <span className='text-[14px] font-semibold tabular-nums text-rose-500'>{dist.high}</span>
                     </div>
-                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                    <div className='flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-1.5'>
                       <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
                         <span className='h-2 w-2 rounded-full bg-amber-500' />
                         <span>{t('中风险')}</span>
                       </div>
-                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-amber-500'>{dist.medium}</div>
+                      <span className='text-[14px] font-semibold tabular-nums text-amber-500'>{dist.medium}</span>
                     </div>
-                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                    <div className='flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-1.5'>
                       <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
                         <span className='h-2 w-2 rounded-full bg-emerald-500' />
                         <span>{t('低风险')}</span>
                       </div>
-                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-emerald-500'>{dist.low}</div>
+                      <span className='text-[14px] font-semibold tabular-nums text-emerald-500'>{dist.low}</span>
                     </div>
-                    <div className='rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-1.5'>
+                    <div className='flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-1.5'>
                       <div className='flex items-center gap-1.5 text-[11px] text-[var(--text-3)]'>
                         <span className='h-2 w-2 rounded-full bg-slate-400/70' />
                         <span>{t('待画像')}</span>
                       </div>
-                      <div className='mt-0.5 text-[15px] font-semibold tabular-nums text-[var(--text-2)]'>{dist.unknown}</div>
+                      <span className='text-[14px] font-semibold tabular-nums text-[var(--text-2)]'>{dist.unknown}</span>
                     </div>
                   </div>
                 </Card>
 
-                <Card className='p-4 lg:col-span-7'>
+                <Card className='p-4'>
                   <div className='flex items-center justify-between'>
-                    <div className='text-[13px] font-semibold'>{t('TOP 活跃 IP 画像')}</div>
+                    <div className='text-[13px] font-semibold'>{t('TOP 5 活跃 IP 画像')}</div>
                     <span className='text-[11px] text-[var(--text-3)]'>{t('点击卡片查看完整安全画像')}</span>
                   </div>
                   {topList.length === 0 ? (
-                    <div className='mt-4 text-[12px] text-[var(--text-3)]'>{t('暂无公网 IP 访问统计')}</div>
+                    <div className='mt-3 text-[12px] text-[var(--text-3)]'>{t('暂无公网 IP 访问统计')}</div>
                   ) : (
-                    <div className='mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2'>
-                      {topList.map(item => {
+                    <div className='mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5'>
+                      {topList.map((item, idx) => {
                         const riskScore = item.geo?.riskScore?.trim()
                         return (
                           <button
@@ -680,28 +685,33 @@ function SecurityApp() {
                               blockedCount: item.blockedCount,
                               log: logs.find(l => l.ip === item.ip) || null,
                             })}
-                            className='flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-2.5 py-2 text-left transition-colors hover:border-[var(--primary)]'
+                            className='flex flex-col justify-between gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-inset)] px-3 py-2 text-left transition-colors hover:border-[var(--primary)] cursor-pointer'
                           >
-                            <div className='min-w-0 flex-1'>
-                              <div className='flex items-center gap-1.5'>
-                                <span className='truncate font-mono text-[12px] font-medium text-[var(--text)]'>{item.ip}</span>
-                                {riskScore && (
-                                  <span className={`inline-flex shrink-0 items-center rounded border px-1 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}>
-                                    {riskScore}
-                                  </span>
-                                )}
-                              </div>
+                            <div className='flex items-center justify-between gap-1.5'>
+                              <span className='text-[10px] font-semibold text-[var(--text-3)]'>#{idx + 1}</span>
+                              {riskScore ? (
+                                <span className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium ${getRiskBadgeStyle(riskScore)}`}>
+                                  {riskScore}
+                                </span>
+                              ) : (
+                                <span className='text-[10px] tabular-nums text-[var(--text-3)]'>
+                                  {item.count} {t('次')}
+                                </span>
+                              )}
+                            </div>
+                            <div>
+                              <div className='truncate font-mono text-[12px] font-medium text-[var(--text)]'>{item.ip}</div>
                               <div className='mt-0.5 truncate text-[11px] text-[var(--text-3)]'>
                                 {formatLocationText(item.country, item.geo)}
                                 {item.geo?.isp ? ` · ${item.geo.isp}` : ''}
                               </div>
                             </div>
-                            <div className='shrink-0 text-right'>
-                              <div className='text-[12px] font-semibold tabular-nums text-[var(--text)]'>{item.count}</div>
+                            <div className='flex items-center justify-between border-t border-[var(--border)]/60 pt-1 text-[10px]'>
+                              <span className='tabular-nums text-[var(--text-2)]'>{t('请求 {n}', { n: item.count })}</span>
                               {item.blockedCount > 0 ? (
-                                <div className='text-[10px] tabular-nums text-[var(--danger)]'>{t('拦截 {n}', { n: item.blockedCount })}</div>
+                                <span className='tabular-nums font-medium text-[var(--danger)]'>{t('拦截 {n}', { n: item.blockedCount })}</span>
                               ) : (
-                                <div className='text-[10px] text-[var(--text-3)]'>{t('次')}</div>
+                                <span className='text-[var(--text-3)]'>{t('正常')}</span>
                               )}
                             </div>
                           </button>
@@ -795,7 +805,7 @@ function SecurityApp() {
                             })
                           }}
                           onMouseLeave={() => setHoveredPortrait(prev => (prev?.target.ip === row.ip ? null : prev))}
-                          className='w-full text-left rounded px-1 -mx-1 py-0.5 transition-colors hover:bg-[var(--surface-inset)] cursor-pointer'
+                          className='w-full border-0 bg-transparent text-left rounded-md px-1.5 -mx-1.5 py-1 transition-colors hover:bg-[var(--surface-inset)] cursor-pointer'
                         >
                           {renderGeoPortrait(row.country, row.geo)}
                         </button>
