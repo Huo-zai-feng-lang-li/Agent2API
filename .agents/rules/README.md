@@ -7,3 +7,4 @@
 | 规则文档 | 适用范围 |
 |---|---|
 | [`version-naming.md`](./version-naming.md) | 发布版本号命名规范（禁止包含数字 `4`） |
+| [`release-checks.md`](./release-checks.md) | 发版提交前自检清单（锁文件、前端产物、CI 三道闸） |

@@ -12,7 +12,14 @@
 2. **更新日志**：写好的日志（= 发布提交信息 = Release 正文）必须先给用户逐条过目；按反馈改完**再确认一次**才能提交。
 3. **版本号禁止包含数字 `4`**：任何新发布版本号（主版本、次版本、修订号及 `-beta.N` 序号，如 `3.6.4`、`3.4.0`、`4.0.0`、`-beta.4`）**一律跳过数字 `4`**（遇到含 `4` 的数字直接跳至下一个不含 `4` 的版本，如 `3.6.3 → 3.6.5`、`3.3.9 → 3.5.0`）。
 
-其余细则（分支落脚点、署名与 AI 落款、六处版本号、正式版 / beta 完整流程、验收清单、已知坑与排查）见上述 Skill。
+其余细则（分支落脚点、署名与 AI 落款、六处版本号与锁文件、正式版 / beta 完整流程、验收清单、已知坑与排查）见上述 Skill。
+
+## 发版自检（版本号改动必看）
+
+- 版本号只用 `node scripts/prepare-release.mjs <版本>` 改，**禁止手改**：它同步 6+2 处版本号，跑 `cargo check` 刷新 `desktop-tauri/src-tauri/Cargo.lock`，并断言锁文件与 `Cargo.toml` 一致。
+- 提交前跑 `node scripts/prepare-release.mjs`，必须同时看到「6+2 处版本号完全一致」和「Cargo.lock 与 Cargo.toml 版本一致」；再在 `desktop-tauri/src-tauri` 下跑 `cargo tree --locked -p agent2api-server --depth 0`，退出码必须为 0。
+- **只改 `Cargo.toml` 不刷新 `Cargo.lock`，`rust-tests` 的 `cargo test --locked` 会直接红**：`cannot update the lock file ... because --locked was passed`。
+- 完整检查清单见 `.agents/rules/release-checks.md`；原因与修法见 release-flow 第 4 节与 8.6 节。
 
 ## 反代提供商问题排查
 

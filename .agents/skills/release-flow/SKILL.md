@@ -118,8 +118,9 @@ GitHub 的归属规则只有一条：**提交头里的 author 邮箱出现在某
 - **改完第 6 处，必须同时做两件事**：
   1. **同步更新 `desktop-tauri/mobile/package-lock.json` 两处 `version`**（文件顶层的 `"version"` 与 `packages[""].version`）。`npm ci` 对这两处不一致是**静默容忍**的（实测不会报错，也不会自动改），漏改 CI 照绿，但仓库里会留下版本号不一致的 lock 文件，下次谁跑 `npm install` 又会把它改回来，平白多出一个无关 diff（桌面端 `desktop-tauri/package-lock.json` 本来落后，不随发版改）。
   2. **重跑一次 `npm run mobile:build`**，让 `desktop-tauri/ui/m/` 与 `desktop-tauri/ui/sw.js` 跟着重编；CI 的 `.github/workflows/frontend-artifacts.yml` 会逐字节核对构建产物，漏编这一步会导致该检查直接失败。
+- **第 7 处（派生）：`desktop-tauri/src-tauri/Cargo.lock`** —— workspace 里两个 crate（`workbuddy-proxy-desktop`、`agent2api-server`）的版本都会写进锁文件。改完第 3 / 5 处必须跑一次 `cargo check` 让锁文件同步；**只改 `Cargo.toml` 不刷新锁文件，`rust-tests` 会在 `cargo test --locked` 处直接红**：`error: cannot update the lock file ... because --locked was passed`（2026-12-05 发 v3.6.12 实际踩过，见 8.6）。快速验证（约 6 秒、不编译）：`cd desktop-tauri/src-tauri && cargo tree --locked -p agent2api-server --depth 0`；预期 `git diff` 只有两行 `version = "X.Y.Z"`。注意 `cargo metadata --locked --no-deps` **查不出**这个问题。
 - 服务端 / 桌面端应用内「关于」与更新检查读的是 `env!("CARGO_PKG_VERSION")`（第 5 处），改完跑一次 `cargo check` 让 `Cargo.lock` 跟着刷新；手机端网页「关于 / 更新检查」则读取 `mobile/package.json` 注入的 `APP_VERSION`（系统「应用信息」与发布包名亦取自该处）。
-- **推荐直接使用主程序准备脚本**：先运行 `node scripts/prepare-release.mjs`（或 `npm run release:prepare`）查看 6+2 处版本一致性、工作区状态及上一个 tag 以来的提交摘要；确认版本号后运行 `node scripts/prepare-release.mjs <目标版本 | next-beta | patch | graduate>` 一次性同步全部 6+2 处版本号并自动执行 `cargo check` 与 `npm run mobile:build`（若同时改了桌面 UI 或多语言，可加 `--full-frontend`）。该脚本只改本地文件与构建产物，不会自动提交或推送。
+- **推荐直接使用主程序准备脚本**：先运行 `node scripts/prepare-release.mjs`（或 `npm run release:prepare`）查看 6+2+1 处版本一致性、工作区状态及上一个 tag 以来的提交摘要；确认版本号后运行 `node scripts/prepare-release.mjs <目标版本 | next-beta | patch | graduate>` 一次性同步全部 6+2 处版本号并自动执行 `cargo check` 与 `npm run mobile:build`（若同时改了桌面 UI 或多语言，可加 `--full-frontend`）。该脚本只改本地文件与构建产物，不会自动提交或推送；改完会断言 `Cargo.lock` 与 `Cargo.toml` 版本一致，`--skip-checks` 也不允许留下旧锁文件（除非再加 `--force`）。
 - **顺手过一遍安装文档**：安装说明已经从 README 搬进 `docs/install.md`（README 只留速查表 + 一个链接），另有 5 份译文 `docs/install.{en,zh-Hant,ja,ko,pt-BR}.md`，六份内容一一对应。凡是这次改动碰到了**安装 / 升级 / 卸载步骤、产物体名、默认端口、环境变量、安装脚本参数**，六份都要同步改；README 速查表受影响时也一起改。
 - **README 语言落点**：根 `README.md` 是**英文**（GitHub 默认展示），简体中文在 `docs/README.zh-CN.md`，其余为 `docs/README.{zh-Hant,ja,ko,pt-BR}.md`。中文仍是文案源语言，支持矩阵等六份要同步的内容改完记得回填英文根 README。
 
@@ -137,11 +138,18 @@ git switch main && git pull
 git merge beta
 
 # 3. 同步改完 6+2 处版本号、刷新 Cargo.lock 并重编手机端前端产物（写入 __APP_VERSION__ 与 sw.js 缓存哈希）
-#    手动改也可，推荐一步完成：
+#    禁止手改版本号：脚本会跑 cargo check 刷新锁文件，并断言 Cargo.lock 已同步
 node scripts/prepare-release.mjs <X.Y.Z>
+
+# 3.1 提交前硬校验（任一不过就别提交；约 10 秒）
+node scripts/prepare-release.mjs                                    # 6+2 处一致 + Cargo.lock 一致 + 工作区干净
+cd desktop-tauri/src-tauri && cargo tree --locked -p agent2api-server --depth 0 && cd ../..
+git status --porcelain -- desktop-tauri/ui                         # 必须为空（产物已按源码重建入库）
 
 # 4. 写发布提交：提交信息 = 更新日志（提交前建议显式指定路径，避免 git add . 带入无关工具目录）
 git add -- package.json desktop-tauri docs
+# 4.1 复核锁文件真的进了这次提交（漏了 rust-tests 必红）
+git diff --cached --name-only | grep -E 'desktop-tauri/(src-tauri/Cargo\.lock|mobile/package-lock\.json)'
 git commit -F 更新日志.txt   # 或直接 -m "..."
 
 # 5. 推 main、打 tag、推 tag
@@ -274,8 +282,10 @@ git status --short          # 必须为空
 
 # 2. 六处版本号与 desktop-tauri/mobile/package-lock.json 两处一起改成「与 tag 逐字一致」的形态：
 #    tag 打 v3.1.0-beta.1 → 全部写 3.1.0-beta.1（清单见第 4 节）
-cargo check                 # 顺带刷新 Cargo.lock
+#    注意：仓库根没有 Cargo.toml，cargo 命令必须在 desktop-tauri/src-tauri 下执行
+(cd desktop-tauri/src-tauri && cargo check && cargo tree --locked -p agent2api-server --depth 0)
 npm run mobile:build        # 同步 ui/m/mobile.js (__APP_VERSION__) 与 ui/sw.js 哈希
+node scripts/prepare-release.mjs                    # 6+2+1 处一致 + 工作区检查
 
 # 3. 提交并推 beta 分支（提交信息 = 这次的 beta 更新日志，格式同第 5 节）
 git commit -am "…beta 版日志…"
@@ -332,6 +342,8 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 ## 7. 验收清单
 
 以下 `gh` 命令都带 `--repo Agent2Builder/agent2api-releases` —— Release 与构建 run 都在构建仓库，不带这个参数会去查源码仓库然后什么都找不到（手动跑 gh 前先设代理，见第 8 节）。
+
+- [ ] **推送前自检全绿**（本仓库 CI 的实际闸门，发版 / beta 都适用）：`node scripts/prepare-release.mjs` 显示 6+2+1 处一致；`cd desktop-tauri/src-tauri && cargo tree --locked -p agent2api-server --depth 0` 退出码为 0；`git status --porcelain -- desktop-tauri/ui` 为空；`git diff --cached --name-only` 包含 `desktop-tauri/src-tauri/Cargo.lock` 与 `desktop-tauri/mobile/package-lock.json`。锁文件漏提交会让 `rust-tests` 红（见 8.6）；
 
 - [ ] **构建仓库的 run 全绿**：`gh run list --repo Agent2Builder/agent2api-releases --limit 4` —— 应看到 `Release` 与 `docker` 两个 run，前者七个 job 全绿（含 `publish`）；
 - [ ] GitHub Release（在构建仓库）：`gh release view vX.Y.Z --repo Agent2Builder/agent2api-releases` —— 正文日志齐全，全部附件都在：Windows `Agent2API_<版本>_x64-setup.exe`、macOS（`Agent2API_<版本>_universal.dmg` 或按芯片拆分的 `Agent2API_<版本>_aarch64.dmg` + `_x64.dmg`）、Linux `Agent2API_<版本>_amd64.deb` 与 `Agent2API_<版本>_amd64.AppImage`、三端服务端更新包及 `.sha256` 共 6 份，以及手机端 `Agent2API-<版本>.apk`、`Agent2API-<版本>.ipa` 与各自 `.sha256` 共 4 份（总计 14 或 15 份；`3.5.0-beta.8` 之前旧版为 10 或 11 份，见第 5 节）；
@@ -426,3 +438,12 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 - **切勿用 `git add .` 把本机工具目录带入提交**：若根目录存在 `.antigravitycli/` 等工具/IDE 运行目录或本地链接，提交前用 `git status --short` 核对并显式 `git add` 源码目录，或使用 `scripts/prepare-release.mjs` 先做干净检查。
 - **单包插件版本变动后必须刷新 `wasm/Cargo.lock`**：只改 `wasm/<id>/Cargo.toml` 而不刷新锁文件会让 CI 的 `--locked` 检查直接失败；先跑不带 `--locked` 的 `cargo check --workspace --target wasm32-unknown-unknown` 再跑 `--locked`（`scripts/release-plugins.mjs bump` 已内置这两步）。
 - **协议库按 tag 引用插件仓库**：`desktop-tauri/src-tauri/server/Cargo.toml` 里 `agent2api-provider-protocol` 引用 `ProvidersPlugin/Agent2Providers` 的协议 tag（具体版本以该行 `tag = ...` 为准）。**只有 `crates/provider-protocol` 的跨端协议本身发生改动时**，才需要先在插件仓库打协议 tag 并更新主程序引用；日常独立 WASM 插件迭代与发版无需修改主程序这里。本地联调若需临时改协议，可用 `.cargo/config.toml` 的 `[patch]` 指向本地路径，**但绝不能把那段提交**。
+- **先看本仓库实际的工作流，别硬套 0.5 节的上游派发链路**：本仓库（fork）的 `.github/workflows/build.yml` 是自建构建 —— 推 `v*` tag 直接在本仓库的 Actions 里构建 Windows / Linux / Android 并发布到本仓库 Release，不经过 `Agent2Builder/agent2api-releases`。排查发版失败时以 `.github/workflows/` 里的实际文件与 `gh run list`（不带 `--repo`）为准；上游派发架构只在 `aimod-cc/Agent2API` 成立。
+
+### 8.6 发版锁文件漏刷新（rust-tests 红）
+
+- **症状**：`rust-tests` 的 ubuntu / windows 两个 job 都卡在「单元测试」步骤，日志是 `error: cannot update the lock file .../desktop-tauri/src-tauri/Cargo.lock because --locked was passed`，退出码 101 / 1。
+- **原因**：只改了第 3 / 5 处 `Cargo.toml` 的版本，没刷新 `desktop-tauri/src-tauri/Cargo.lock`。workspace 两个 crate 的版本都记录在锁文件里（`workbuddy-proxy-desktop`、`agent2api-server`），`cargo test --locked` / `cargo check --locked` 遇到需要改锁文件就直接失败。2026-12-05 发 v3.6.12 踩过：六处版本与手机端 lock 都改了，唯独漏了 Cargo.lock。
+- **修法**：`cd desktop-tauri/src-tauri && cargo check`（会顺带刷新锁文件）；不想等编译时，可只把锁文件里两个 `version` 改成与 `Cargo.toml` 一致，再用 `cargo tree --locked -p agent2api-server --depth 0` 验证，必须 0 退出。
+- **预防**：版本号一律用 `node scripts/prepare-release.mjs <版本>` 改（内置 `cargo check` + 锁文件断言）；提交前跑一次 `node scripts/prepare-release.mjs`，必须看到「Cargo.lock 与 Cargo.toml 版本一致」。
+- **别用错验证命令**：`cargo metadata --locked --no-deps` 在锁文件过期时**仍然 0 退出**（`--no-deps` 不解析依赖），不能当检查用；必须用 `cargo tree --locked` 或带依赖的 `cargo metadata --locked`。

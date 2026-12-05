@@ -11,7 +11,7 @@
  *
  * 常用开关：
  *   --dry-run        仅展示将修改的版本位置，不改文件、不跑构建
- *   --skip-checks    改完版本后跳过 cargo check 与 npm run mobile:build
+ *   --skip-checks    改完版本后跳过 cargo check 与 npm run mobile:build（仍会校验 Cargo.lock 是否已刷新，未刷新直接报错；--force 才可跳过）
  *   --full-frontend  额外重编 ui-islands 与 i18n（等同 CI 的完整前端同源重建）
  *   --allow-branch   忽略「正式版在 main、beta 版在 beta」的分支校验
  *   --force          工作区存在未提交改动时也继续修改版本号
@@ -44,6 +44,15 @@ const VERSION_TARGETS = [
   { id: '5. 服务端 Cargo.toml', rel: 'desktop-tauri/src-tauri/server/Cargo.toml', type: 'cargo' },
   { id: '6. 手机端 package.json', rel: 'desktop-tauri/mobile/package.json', type: 'json' },
   { id: '6b. 手机端 package-lock.json', rel: 'desktop-tauri/mobile/package-lock.json', type: 'npm-lock' },
+]
+
+// Cargo.lock 是派生落点：workspace 里两个 crate 的版本都会被写进锁文件。
+// 只改 Cargo.toml 不刷新它，CI 的 `cargo test --locked` 会直接报
+// `cannot update the lock file ... because --locked was passed`。
+const CARGO_LOCK_REL = 'desktop-tauri/src-tauri/Cargo.lock'
+const CARGO_LOCK_PACKAGES = [
+  { name: 'workbuddy-proxy-desktop', manifest: 'desktop-tauri/src-tauri/Cargo.toml', label: '桌面端' },
+  { name: 'agent2api-server', manifest: 'desktop-tauri/src-tauri/server/Cargo.toml', label: '服务端' },
 ]
 
 function readCurrentVersions() {
@@ -95,11 +104,55 @@ function readBuildRepoWiring() {
   const pluginUpdateRs = readFileSync(path.join(ROOT, 'desktop-tauri/src-tauri/server/src/server/core/plugin_host/update.rs'), 'utf8')
   const serverCargo = readFileSync(path.join(ROOT, 'desktop-tauri/src-tauri/server/Cargo.toml'), 'utf8')
 
-  const workflowRepo = /repository:\s*([^\s#]+)/.exec(buildYml)?.[1] || '?'
+  const workflowRepo = /repository:\s*([^\s#]+)/.exec(buildYml)?.[1] || '本仓库自建构建（build.yml 未配置派发目标）'
   const appDefaultRepo = /DEFAULT_REPO[^"]*"([^"]+)"/.exec(versionRs)?.[1] || '?'
   const pluginFallbackRepo = /FALLBACK_REPO[^"]*"([^"]+)"/.exec(pluginUpdateRs)?.[1] || '?'
   const protoTag = /agent2api-provider-protocol\s*=\s*\{[^\n]*tag\s*=\s*"([^"]+)"/.exec(serverCargo)?.[1] || '?'
   return { workflowRepo, appDefaultRepo, pluginFallbackRepo, protoTag }
+}
+
+function readCargoLockVersions() {
+  const raw = readFileSync(path.join(ROOT, CARGO_LOCK_REL), 'utf8')
+  const versions = new Map()
+  for (const block of raw.split(/^\[\[package\]\]$/m)) {
+    const name = /^name\s*=\s*"([^"]+)"/m.exec(block)?.[1]
+    const version = /^version\s*=\s*"([^"]+)"/m.exec(block)?.[1]
+    if (name && version) versions.set(name, version)
+  }
+  return versions
+}
+
+/**
+ * 对比 Cargo.lock 与两个 workspace crate 的 Cargo.toml 版本。
+ * 返回空数组代表同步；否则每项给出版本差异，提示 CI 会因 --locked 变红。
+ */
+function checkCargoLockSync() {
+  const lockVersions = readCargoLockVersions()
+  return CARGO_LOCK_PACKAGES
+    .map(item => ({
+      ...item,
+      manifestVersion: readCargoPackageVersion(path.join(ROOT, item.manifest)),
+      lockVersion: lockVersions.get(item.name) ?? '(缺失)',
+    }))
+    .filter(row => row.lockVersion !== row.manifestVersion)
+}
+
+function formatLockMismatch(rows) {
+  return rows
+    .map(row => `${row.label} Cargo.toml=${row.manifestVersion} / Cargo.lock=${row.lockVersion}`)
+    .join('；')
+}
+
+function assertCargoLockSync() {
+  const mismatch = checkCargoLockSync()
+  if (mismatch.length > 0) {
+    throw new Error(
+      `Cargo.lock 与 Cargo.toml 版本不一致（${formatLockMismatch(mismatch)}）。`
+      + `CI 的 rust-tests 会用 --locked 跑测试并直接失败（cannot update the lock file）。`
+      + `修法：cd desktop-tauri/src-tauri && cargo check（或在仓库根跑 cargo check --manifest-path desktop-tauri/src-tauri/Cargo.toml），`
+      + `然后 cd desktop-tauri/src-tauri && cargo tree --locked -p agent2api-server --depth 0 验证。`,
+    )
+  }
 }
 
 function printStatusReport() {
@@ -114,7 +167,19 @@ function printStatusReport() {
   for (const row of rows) {
     console.log(`  - ${row.id.padEnd(28, ' ')} ${row.current}`)
   }
+  const lockMismatch = checkCargoLockSync()
+  const lockVersions = readCargoLockVersions()
+  for (const item of CARGO_LOCK_PACKAGES) {
+    console.log(`  - Cargo.lock ${item.label.padEnd(18, ' ')} ${lockVersions.get(item.name) ?? '(缺失)'}`)
+  }
   console.log(unique.size === 1 ? '✅ 6+2 处版本号完全一致' : '⚠️  存在不一致的版本号，准备发版前需同步')
+  if (lockMismatch.length === 0) {
+    console.log('✅ Cargo.lock 与 Cargo.toml 版本一致')
+  } else {
+    console.log(`❌ Cargo.lock 与 Cargo.toml 版本不一致：${formatLockMismatch(lockMismatch)}`)
+    console.log('   → CI rust-tests 的 `cargo test --locked` 会报 cannot update the lock file 并失败；提交前必须刷新锁文件。')
+    console.log('   → 修法：cd desktop-tauri/src-tauri && cargo check，随后 cargo tree --locked -p agent2api-server --depth 0 验证。')
+  }
   console.log(`→ 构建派发目标：${wiring.workflowRepo} | 客户端兜底：${wiring.appDefaultRepo} | 插件兜底：${wiring.pluginFallbackRepo} | 协议 tag：${wiring.protoTag}`)
 
   if (dirty.length === 0) {
@@ -206,10 +271,21 @@ function main() {
     return
   }
 
+  if (flags.has('skip-checks')) {
+    console.log('\n⚠️  已跳过 cargo check 与 mobile:build：Cargo.lock 与手机端产物需手动补齐。')
+    if (flags.has('force')) {
+      console.log('   --force 已指定：跳过 Cargo.lock 一致性断言（提交前请自行跑 cargo tree --locked 验证）。')
+    } else {
+      assertCargoLockSync()
+    }
+  }
+
   if (!flags.has('skip-checks')) {
     console.log('\n→ 刷新 Cargo.lock 并校验主程序与测试代码编译（cargo check --tests）…')
     const cargoRes = runSpawn('cargo', ['check', '--manifest-path', 'desktop-tauri/src-tauri/Cargo.toml', '--tests'], { cwd: ROOT })
     if (cargoRes.status !== 0) throw new Error('cargo check --tests 失败')
+    assertCargoLockSync()
+    console.log(`✅ Cargo.lock 已同步到 ${targetVersion}`)
 
     console.log('\n→ 运行全链路启动、存量数据整理与管理面板核心接口冒烟测试…')
     const smokeRes = runSpawn('node', ['scripts/cargo-test.mjs', '--lib', 'server::native_gateway_tests::full_lifecycle_bootstrap_maintenance_and_panel_smoke'], { cwd: ROOT })
@@ -235,6 +311,8 @@ function main() {
     console.log(`  2. 核对自 ${lastTag} 起的改动并由用户逐条确认版本号与更新日志后再提交/打 tag v${targetVersion}。`)
   }
   console.log('  3. 提交时避免 git add . 把 .antigravitycli/ 等本地目录带入，可用：git add -- package.json desktop-tauri')
+  console.log('  4. 提交前复核 Cargo.lock 已入库：git diff --cached --name-only 应包含 desktop-tauri/src-tauri/Cargo.lock')
+  console.log('     （锁文件漏提交会让 CI 的 cargo test --locked 直接失败）')
 }
 
 try {
