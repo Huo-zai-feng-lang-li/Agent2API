@@ -328,10 +328,6 @@ export function PreviewPane({
     setSummaryLoading(true)
     setSummaryError('')
     setSummaryCollapsed(false)
-    const container = scrollContainerRef?.current
-    if (container && container.scrollTop > 40) {
-      container.scrollTo({ top: 0, behavior: 'smooth' })
-    }
     try {
       const res = await onSummarize({ id: requestId, rowId, focus: roleFilter })
       if (summarySeqRef.current !== seq) return
@@ -566,35 +562,82 @@ export function PreviewPane({
 
   return (
     <div className='min-w-0'>
-      <div className='sticky -top-4 z-10 -mx-5 mb-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-surface/90 px-5 py-2.5 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
-        {hasStructured ? (
-          <SegmentedControl
-            options={filterOptions}
-            value={roleFilter}
-            onValueChange={handleRoleChange}
-            aria-label={t('按角色筛选对话')}
-          />
-        ) : <div />}
+      <div className='sticky -top-4 z-10 -mx-5 mb-3 border-b border-hairline bg-surface/92 px-5 py-2.5 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
+        <div className='flex flex-wrap items-center justify-between gap-2.5'>
+          {hasStructured ? (
+            <SegmentedControl
+              options={filterOptions}
+              value={roleFilter}
+              onValueChange={handleRoleChange}
+              aria-label={t('按角色筛选对话')}
+            />
+          ) : <div />}
 
-        {requestId && onSummarize ? (
-          <div className='inline-flex items-center gap-1.5'>
-            <Button
-              type='button'
-              variant={summaryEntry ? 'outline' : 'ghost'}
-              size='xs'
-              disabled={summaryLoading}
-              className={summaryEntry
-                ? 'rounded-full px-3'
-                : 'rounded-full border border-primary/30 bg-primary/12 px-3 text-primary hover:bg-primary/20 hover:text-primary'}
-              onClick={() => { void runSummarize() }}
-            >
-              {summaryLoading ? (
-                <>
-                  <Spinner className='mr-1.5 size-3' />
-                  {t('总结中…')}
-                </>
-              ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
-            </Button>
+          {requestId && onSummarize ? (
+            <div className='inline-flex items-center gap-1.5'>
+              <Button
+                type='button'
+                variant={summaryEntry ? 'outline' : 'ghost'}
+                size='xs'
+                disabled={summaryLoading}
+                className={summaryEntry
+                  ? 'rounded-full px-3'
+                  : 'rounded-full border border-primary/30 bg-primary/12 px-3 text-primary hover:bg-primary/20 hover:text-primary'}
+                onClick={() => { void runSummarize() }}
+              >
+                {summaryLoading ? (
+                  <>
+                    <Spinner className='mr-1.5 size-3' />
+                    {t('总结中…')}
+                  </>
+                ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+
+        {(summaryLoading || summaryError || summaryEntry) ? (
+          <div className='mt-2.5 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2/80 px-3.5 py-2.5 text-xs shadow-xs'>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <div className='flex items-center gap-2 font-medium text-foreground'>
+                <span>{t('✨ AI 对话总结')}</span>
+                {summaryEntry?.resolvedModel || summaryEntry?.model ? (
+                  <span className='rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground border border-border/60'>
+                    {summaryEntry.resolvedModel || summaryEntry.model}
+                  </span>
+                ) : null}
+              </div>
+              <div className='inline-flex items-center gap-1'>
+                {summaryEntry?.summary ? <MemoryCopyButton text={summaryEntry.summary} /> : null}
+                {summaryEntry?.summary ? (
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='xs'
+                    onClick={() => setSummaryCollapsed(prev => !prev)}
+                  >
+                    {summaryCollapsed ? t('展开') : t('收起')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {summaryLoading && !summaryEntry ? (
+              <div className='mt-2 flex items-center gap-2 text-muted-foreground'>
+                <Spinner className='size-3.5' />
+                <span>{t('正在提炼本次对话要点…')}</span>
+              </div>
+            ) : null}
+
+            {summaryError ? (
+              <div className='mt-1.5 text-danger'>{summaryError}</div>
+            ) : null}
+
+            {summaryEntry?.summary && !summaryCollapsed ? (
+              <div className='mt-2 max-h-[34vh] overflow-y-auto pr-1 whitespace-pre-wrap leading-relaxed text-foreground/95'>
+                {summaryEntry.summary}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -611,51 +654,6 @@ export function PreviewPane({
       ) : null}
       {state.truncated ? (
         <div className='mb-2 text-[11.5px] text-warning'>{t('旧版本保存的正文可能已截断，无法恢复缺失内容')}</div>
-      ) : null}
-
-      {(summaryLoading || summaryError || summaryEntry) ? (
-        <div className='mb-3.5 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/8 to-primary/[0.02] px-3.5 py-3 text-xs shadow-xs'>
-          <div className='flex flex-wrap items-center justify-between gap-2'>
-            <div className='flex items-center gap-2 font-medium text-foreground'>
-              <span>{t('✨ AI 对话总结')}</span>
-              {summaryEntry?.resolvedModel || summaryEntry?.model ? (
-                <span className='rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground border border-border/60'>
-                  {summaryEntry.resolvedModel || summaryEntry.model}
-                </span>
-              ) : null}
-            </div>
-            <div className='inline-flex items-center gap-1'>
-              {summaryEntry?.summary ? <MemoryCopyButton text={summaryEntry.summary} /> : null}
-              {summaryEntry?.summary ? (
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='xs'
-                  onClick={() => setSummaryCollapsed(prev => !prev)}
-                >
-                  {summaryCollapsed ? t('展开') : t('收起')}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-
-          {summaryLoading && !summaryEntry ? (
-            <div className='mt-2 flex items-center gap-2 text-muted-foreground'>
-              <Spinner className='size-3.5' />
-              <span>{t('正在提炼本次对话要点…')}</span>
-            </div>
-          ) : null}
-
-          {summaryError ? (
-            <div className='mt-1.5 text-danger'>{summaryError}</div>
-          ) : null}
-
-          {summaryEntry?.summary && !summaryCollapsed ? (
-            <div className='mt-2 whitespace-pre-wrap leading-relaxed text-foreground/95'>
-              {summaryEntry.summary}
-            </div>
-          ) : null}
-        </div>
       ) : null}
 
       {hasStructured ? (
