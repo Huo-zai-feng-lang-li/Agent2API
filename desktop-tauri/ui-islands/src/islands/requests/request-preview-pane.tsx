@@ -1,5 +1,8 @@
 import * as React from 'react'
-import { Button, HtmlContent, Spinner } from '@ui'
+import {
+  Button, HtmlContent, SegmentedControl, Spinner,
+  type SegmentedControlOption,
+} from '@ui'
 import { t } from '../../i18n'
 import {
   MemoryCopyButton,
@@ -325,6 +328,10 @@ export function PreviewPane({
     setSummaryLoading(true)
     setSummaryError('')
     setSummaryCollapsed(false)
+    const container = scrollContainerRef?.current
+    if (container && container.scrollTop > 40) {
+      container.scrollTo({ top: 0, behavior: 'smooth' })
+    }
     try {
       const res = await onSummarize({ id: requestId, rowId, focus: roleFilter })
       if (summarySeqRef.current !== seq) return
@@ -551,14 +558,47 @@ export function PreviewPane({
 
   const sourceFile = typeof body?.sourceFile === 'string' ? body.sourceFile : ''
   const nextStep = Math.min(LOAD_MORE_STEP, hiddenCount)
-  const filterOptions: ReadonlyArray<{ id: RoleFilter; label: string; count: number }> = [
-    { id: 'all', label: t('全部'), count: roleCounts.all },
-    { id: 'user', label: t('仅用户'), count: roleCounts.user },
-    { id: 'assistant', label: t('仅回复'), count: roleCounts.assistant },
+  const filterOptions: ReadonlyArray<SegmentedControlOption<RoleFilter>> = [
+    { value: 'all', label: t('全部'), count: roleCounts.all },
+    { value: 'user', label: t('仅用户'), count: roleCounts.user },
+    { value: 'assistant', label: t('仅回复'), count: roleCounts.assistant },
   ]
 
   return (
     <div className='min-w-0'>
+      <div className='sticky -top-4 z-10 -mx-5 mb-3 flex flex-wrap items-center justify-between gap-2.5 border-b border-hairline bg-surface/90 px-5 py-2.5 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
+        {hasStructured ? (
+          <SegmentedControl
+            options={filterOptions}
+            value={roleFilter}
+            onValueChange={handleRoleChange}
+            aria-label={t('按角色筛选对话')}
+          />
+        ) : <div />}
+
+        {requestId && onSummarize ? (
+          <div className='inline-flex items-center gap-1.5'>
+            <Button
+              type='button'
+              variant={summaryEntry ? 'outline' : 'ghost'}
+              size='xs'
+              disabled={summaryLoading}
+              className={summaryEntry
+                ? 'rounded-full px-3'
+                : 'rounded-full border border-primary/30 bg-primary/12 px-3 text-primary hover:bg-primary/20 hover:text-primary'}
+              onClick={() => { void runSummarize() }}
+            >
+              {summaryLoading ? (
+                <>
+                  <Spinner className='mr-1.5 size-3' />
+                  {t('总结中…')}
+                </>
+              ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
       {body?.liveLocal === true ? (
         <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[11.5px] text-subtle'>
           <span>{t('实时读取自本机对话文件（不存入数据库）')}</span>
@@ -573,57 +613,11 @@ export function PreviewPane({
         <div className='mb-2 text-[11.5px] text-warning'>{t('旧版本保存的正文可能已截断，无法恢复缺失内容')}</div>
       ) : null}
 
-      <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2/80 px-2.5 py-1.5'>
-        {hasStructured ? (
-          <div className='inline-flex items-center gap-1 rounded-md bg-surface-1 p-0.5 border border-border/60'>
-            {filterOptions.map(opt => {
-              const activeOpt = roleFilter === opt.id
-              return (
-                <button
-                  key={opt.id}
-                  type='button'
-                  onClick={() => handleRoleChange(opt.id)}
-                  className={`rounded px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
-                    activeOpt
-                      ? 'bg-primary text-primary-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {opt.label}
-                  <span className={`ml-1 font-mono text-[10.5px] ${activeOpt ? 'opacity-90' : 'opacity-65'}`}>
-                    {opt.count}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        ) : <div />}
-
-        {requestId && onSummarize ? (
-          <div className='inline-flex items-center gap-1.5'>
-            <Button
-              type='button'
-              variant={summaryEntry ? 'outline' : 'secondary'}
-              size='xs'
-              disabled={summaryLoading}
-              onClick={() => { void runSummarize() }}
-            >
-              {summaryLoading ? (
-                <>
-                  <Spinner className='mr-1 size-3' />
-                  {t('总结中…')}
-                </>
-              ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
-            </Button>
-          </div>
-        ) : null}
-      </div>
-
       {(summaryLoading || summaryError || summaryEntry) ? (
-        <div className='mb-3 rounded-md border border-primary/25 bg-primary/5 px-3 py-2.5 text-xs'>
+        <div className='mb-3.5 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/8 to-primary/[0.02] px-3.5 py-3 text-xs shadow-xs'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <div className='flex items-center gap-2 font-medium text-foreground'>
-              <span>{t('AI 对话总结')}</span>
+              <span>{t('✨ AI 对话总结')}</span>
               {summaryEntry?.resolvedModel || summaryEntry?.model ? (
                 <span className='rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground border border-border/60'>
                   {summaryEntry.resolvedModel || summaryEntry.model}

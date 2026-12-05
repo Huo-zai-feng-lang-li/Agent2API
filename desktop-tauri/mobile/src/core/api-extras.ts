@@ -307,7 +307,7 @@ export function summarizeRequest(payload: {
 }): Promise<{ success: boolean; summary: string; model?: string; resolvedModel?: string }> {
   return apiCall('/api/stats/requests/summarize', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: payload,
   })
 }
 
