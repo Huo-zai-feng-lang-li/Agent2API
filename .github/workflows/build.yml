@@ -68,13 +68,17 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
+            desktop-tauri/src-tauri/target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
       - name: 安装 Tauri CLI 依赖
         run: npm --prefix desktop-tauri ci
+
+      - name: 清理缓存中的旧版打包产物
+        shell: pwsh
+        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop-tauri/src-tauri/target/release/bundle"
 
       - name: 构建 Windows 桌面端安装包 (NSIS .exe)
         working-directory: desktop-tauri
@@ -126,7 +130,7 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
+            desktop-tauri/src-tauri/target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
