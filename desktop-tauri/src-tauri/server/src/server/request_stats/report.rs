@@ -14,7 +14,7 @@
 //!   - `cacheTrend24h` 走**明细**：要精确到本地整点，按天的聚合行给不出这种
 //!     精度；也只取近 24 小时的窄列（`sql::select_summary_rows`）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Datelike, Duration as ChronoDuration, NaiveDate};
 use serde_json::{json, Value};
@@ -168,6 +168,7 @@ pub(super) fn range_totals(
         provider_totals: Vec::new(),
         account_totals: Vec::new(),
     };
+    let mut model_index: HashMap<&str, usize> = HashMap::new();
     // 闭区间 [start, end]：定长日期串的字典序即时间序，所以直接按键取范围。
     // 这里构造两个 String 边界是有意的取舍 —— 报表调用频率是「用户点一下」级别，
     // 两次小分配远不如让 `range` 的边界类型一目了然重要。
@@ -182,14 +183,16 @@ pub(super) fn range_totals(
             totals.active_days += 1;
         }
         for acc in &day.model_tokens {
-            push_model_accum(
-                &mut totals.model_totals,
-                &acc.model,
-                acc.tokens,
-                acc.requests,
-                acc.cost_usd,
-                acc.unpriced_requests,
-            );
+            if let Some(&idx) = model_index.get(acc.model.as_str()) {
+                let target = &mut totals.model_totals[idx];
+                target.tokens += acc.tokens;
+                target.requests += acc.requests;
+                target.cost_usd += acc.cost_usd;
+                target.unpriced_requests += acc.unpriced_requests;
+            } else {
+                model_index.insert(acc.model.as_str(), totals.model_totals.len());
+                totals.model_totals.push(acc.clone());
+            }
         }
         for acc in &day.provider_stats {
             push_provider_accum(
@@ -216,6 +219,7 @@ pub(super) fn range_totals(
             );
         }
     }
+    super::record::bound_model_accum(&mut totals.model_totals);
 
     let covered_requests: i64 = totals.provider_totals.iter().map(|item| item.requests).sum();
     let covered_successful: i64 = totals.provider_totals.iter().map(|item| item.successful).sum();
@@ -635,6 +639,27 @@ pub(super) fn build_accounts(totals: &[AccountAccum]) -> Vec<Value> {
 /// 序列化失败理论上不可能（字段全是 i64 / String / Option<String>），但仍然
 /// 不做 unwrap（panic=abort 下会带走整个应用）：退化成一个空对象，
 /// 前端那一行显示空白，比进程消失好。
+fn resolve_display_protocols<'a>(
+    origin: &str,
+    client: &str,
+    provider: &str,
+    client_protocol: &'a str,
+    upstream_protocol: &'a str,
+) -> (&'a str, &'a str) {
+    if !client_protocol.is_empty() || !upstream_protocol.is_empty() {
+        return (client_protocol, upstream_protocol);
+    }
+    if origin == super::record::ORIGIN_LOCAL_DIRECT {
+        let fallback = crate::server::core::local_direct::protocol::default_local_direct_protocol(
+            client, provider,
+        );
+        if !fallback.is_empty() {
+            return (fallback, fallback);
+        }
+    }
+    (client_protocol, upstream_protocol)
+}
+
 pub(super) fn entry_json(
     entry: &RequestEntry,
     pricing: &crate::server::core::model_pricing::ModelPricingSettings,
@@ -680,6 +705,15 @@ pub(super) fn entry_json(
                 None => Value::Null,
             },
         );
+        let (client_protocol, upstream_protocol) = resolve_display_protocols(
+            &entry.origin,
+            &entry.source.client,
+            &entry.provider,
+            &entry.client_protocol,
+            &entry.upstream_protocol,
+        );
+        object.insert("clientProtocol".into(), json!(client_protocol));
+        object.insert("upstreamProtocol".into(), json!(upstream_protocol));
         object.insert("costUsd".to_string(), json!(cost_usd));
         object.insert("costPriced".to_string(), Value::Bool(priced));
         object.insert("priceSource".to_string(), json!(price_source));
@@ -741,6 +775,8 @@ pub(super) fn list_entry_json(
     object.insert("providerLabel".into(), Value::String(provider_label(&row.provider)));
     object.insert("clientModel".into(), json!(row.client_model));
     object.insert("upstreamModel".into(), json!(row.upstream_model));
+    object.insert("downstreamRequestId".into(), json!(row.downstream_request_id));
+    object.insert("upstreamRequestId".into(), json!(row.upstream_request_id));
     object.insert("clientReasoning".into(), json!(row.client_reasoning));
     object.insert("upstreamReasoning".into(), json!(row.upstream_reasoning));
     object.insert("phase".into(), json!(row.phase));
@@ -758,7 +794,13 @@ pub(super) fn list_entry_json(
         object.insert("visionMode".into(), Value::String(row.vision_mode.clone()));
     }
     object.insert("hasSensitiveHits".into(), Value::Bool(row.has_sensitive_hits));
+    if row.sensitive_hit_count > 0 {
+        object.insert("sensitiveHitCount".into(), json!(row.sensitive_hit_count));
+    }
     object.insert("hasPrivacyHits".into(), Value::Bool(row.has_privacy_hits));
+    if row.privacy_hit_count > 0 {
+        object.insert("privacyHitCount".into(), json!(row.privacy_hit_count));
+    }
     if !row.privacy_action.is_empty() {
         object.insert("privacyAction".into(), Value::String(row.privacy_action.clone()));
     }
@@ -770,9 +812,21 @@ pub(super) fn list_entry_json(
     if !row.client_user_agent.is_empty() {
         object.insert("clientUserAgent".into(), Value::String(row.client_user_agent.clone()));
     }
+    let (client_protocol, upstream_protocol) = resolve_display_protocols(
+        &row.origin,
+        &row.client,
+        &row.provider,
+        &row.client_protocol,
+        &row.upstream_protocol,
+    );
     object.insert("origin".into(), json!(row.origin));
-    object.insert("clientProtocol".into(), json!(row.client_protocol));
-    object.insert("upstreamProtocol".into(), json!(row.upstream_protocol));
+    object.insert("clientProtocol".into(), json!(client_protocol));
+    object.insert("upstreamProtocol".into(), json!(upstream_protocol));
+    object.insert("isStream".into(), json!(row.is_stream));
+    object.insert("reasoningTokens".into(), json!(row.reasoning_tokens));
+    object.insert("decodeTokens".into(), json!(row.decode_tokens));
+    object.insert("decodeMs".into(), json!(row.decode_ms));
+    object.insert("decodeStatus".into(), json!(row.decode_status));
     Value::Object(object)
 }
 
@@ -851,21 +905,80 @@ pub(super) fn daily_trend(daily: &BTreeMap<String, DailyEntry>, start: &str, end
 }
 
 /// 热力图：**固定 365 天**（含今天），与 range 解耦，无数据的日期补零。
-/// 升序返回，前端按「一年 = 若干列周」排布。
+/// 升序返回，前端按「一年 = 若干列周」排布；含 `costUsd` 以支持多指标切换。
 pub(super) fn heatmap(daily: &BTreeMap<String, DailyEntry>, today: NaiveDate) -> Vec<Value> {
     let start = today - ChronoDuration::days(HEATMAP_DAYS - 1);
     let mut out = Vec::with_capacity(HEATMAP_DAYS as usize);
     let mut cursor = start;
     while cursor <= today {
         let key = date_key(cursor);
-        let (requests, tokens) = daily
+        let (requests, tokens, cost_usd) = daily
             .get(&key)
-            .map(|day| (day.requests, day.tokens))
-            .unwrap_or((0, 0));
-        out.push(json!({ "date": key, "requests": requests, "tokens": tokens }));
+            .map(|day| (day.requests, day.tokens, day.cost_usd))
+            .unwrap_or((0, 0, 0.0));
+        out.push(json!({ "date": key, "requests": requests, "tokens": tokens, "costUsd": cost_usd }));
         cursor += ChronoDuration::days(1);
     }
     out
+}
+
+/// 跨年按周热力图聚合（每年固定 52 周，周号 1..=52，基于 `request_daily` 全量历史，突破 365 天限制）。
+pub(super) fn heatmap_weeks(daily: &BTreeMap<String, DailyEntry>) -> Vec<Value> {
+    let mut by_week: BTreeMap<(i32, u32), (i64, i64, f64)> = BTreeMap::new();
+    for (key, day) in daily {
+        if day.requests <= 0 && day.tokens <= 0 && day.cost_usd <= 0.0 {
+            continue;
+        }
+        let Ok(date) = NaiveDate::parse_from_str(key, "%Y-%m-%d") else {
+            continue;
+        };
+        let week = ((date.ordinal0() / 7) + 1).min(52);
+        let entry = by_week.entry((date.year(), week)).or_insert((0, 0, 0.0));
+        entry.0 += day.requests;
+        entry.1 += day.tokens;
+        entry.2 += day.cost_usd;
+    }
+    by_week
+        .into_iter()
+        .map(|((year, week), (requests, tokens, cost_usd))| {
+            json!({
+                "year": year,
+                "week": week,
+                "requests": requests,
+                "tokens": tokens,
+                "costUsd": cost_usd,
+            })
+        })
+        .collect()
+}
+
+/// 跨年按月热力图聚合（每年 1..=12 月，基于 `request_daily` 全量历史）。
+pub(super) fn heatmap_months(daily: &BTreeMap<String, DailyEntry>) -> Vec<Value> {
+    let mut by_month: BTreeMap<(i32, u32), (i64, i64, f64)> = BTreeMap::new();
+    for (key, day) in daily {
+        if day.requests <= 0 && day.tokens <= 0 && day.cost_usd <= 0.0 {
+            continue;
+        }
+        let Ok(date) = NaiveDate::parse_from_str(key, "%Y-%m-%d") else {
+            continue;
+        };
+        let entry = by_month.entry((date.year(), date.month())).or_insert((0, 0, 0.0));
+        entry.0 += day.requests;
+        entry.1 += day.tokens;
+        entry.2 += day.cost_usd;
+    }
+    by_month
+        .into_iter()
+        .map(|((year, month), (requests, tokens, cost_usd))| {
+            json!({
+                "year": year,
+                "month": month,
+                "requests": requests,
+                "tokens": tokens,
+                "costUsd": cost_usd,
+            })
+        })
+        .collect()
 }
 
 /// 连续有请求的天数：从**本地今天**往前数。

@@ -23,8 +23,9 @@ use super::clock::{date_key, day_of, local_midnight_ms};
 use super::record::{DailyEntry, RequestEntry};
 use super::report::{
     build_accounts, build_models, build_providers, build_top_model, cache_rates, cache_trend_24h,
-    daily_trend, heatmap, model_stat_key, normalize_range, push_account_accum, push_model_accum,
-    push_provider_accum, range_bounds, range_totals, streak, SummaryRow,
+    daily_trend, heatmap, heatmap_months, heatmap_weeks, model_stat_key, normalize_range,
+    push_account_accum, push_model_accum, push_provider_accum, range_bounds, range_totals, streak,
+    SummaryRow,
 };
 use super::{daily, sql};
 use super::legacy;
@@ -232,34 +233,6 @@ pub(super) fn normalize_origin_filter(raw: Option<&str>) -> Option<&'static str>
     }
 }
 
-pub(super) fn select_daily_for_origin(
-    conn: &rusqlite::Connection,
-    origin: &str,
-    range: &str,
-    custom: Option<(NaiveDate, NaiveDate)>,
-) -> rusqlite::Result<BTreeMap<String, DailyEntry>> {
-    let normalized_range = normalize_range(range);
-    let from_ms = if normalized_range == "all" {
-        None
-    } else {
-        let today = super::clock::today();
-        let heatmap_start = today - ChronoDuration::days(super::report::HEATMAP_DAYS - 1);
-        let custom_start = custom.map(|(start, end)| start.min(end)).unwrap_or(today);
-        Some(local_midnight_ms(heatmap_start.min(custom_start)))
-    };
-    let entries = super::local_direct::select_reprice_for_origin(conn, origin, from_ms)?;
-    let mut map: BTreeMap<String, DailyEntry> = BTreeMap::new();
-    for item in &entries {
-        if item.status == 0 || item.is_test {
-            continue;
-        }
-        let key = date_key(day_of(item.ts));
-        let day = map.entry(key.clone()).or_insert_with(|| DailyEntry::new(key));
-        fold_into_daily(day, item);
-    }
-    Ok(map)
-}
-
 pub(super) fn rebuild_day(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<()> {
     let key = date_key(day);
     let start = local_midnight_ms(day);
@@ -325,6 +298,8 @@ pub(super) fn summarize(
     let models = build_models(&totals.model_totals);
     let trend = daily_trend(daily, &start_date, &end_date);
     let map = heatmap(daily, now_day);
+    let weeks = heatmap_weeks(daily);
+    let months = heatmap_months(daily);
     let consecutive = streak(daily, now_day);
 
     // cacheRates 走 SQL 侧的窗口合计（四组 (hit, input)，见 `sql::sum_cache_windows`）；
@@ -362,6 +337,8 @@ pub(super) fn summarize(
         // 「用量花在哪个模型上」——报表的「模型用量」环形图直接读它
         "models": models,
         "heatmap": map,
+        "heatmapWeeks": weeks,
+        "heatmapMonths": months,
         "cacheRates": rates,
         "cacheTrend24h": cache_trend,
         "dailyTrend": trend,
@@ -428,4 +405,8 @@ pub(super) fn fold_into_daily(day: &mut DailyEntry, item: &RequestEntry) {
         item_cost,
         item_unpriced,
     );
+    // 模型维度有界：条目数或序列化字节数超限时，用量最小的条目并入「其他」桶。
+    // 记账、整行重算与各路回填都从这一个入口累加，放在这里，运行期的累加写路径
+    // 都受它约束。
+    day.bound_model_lists();
 }
