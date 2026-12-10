@@ -20,7 +20,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{header::SET_COOKIE, HeaderMap};
 use axum::response::Response;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::server::access;
 use crate::server::altcha;
@@ -45,20 +45,50 @@ async fn check_captcha(payload: &serde_json::Value, local_panel: bool) -> Result
         .map_err(|(status, message)| errors::management_error(status, message))
 }
 
+/// 请求的**真实**客户端 IP —— 登录锁定的分桶键。
+///
+/// ── 为什么不能直接用 `ConnectInfo` ─────────────────────────────
+/// `ConnectInfo` 是 TCP 对端地址。走 Cloudflare Tunnel 时 cloudflared 在本机
+/// 建立连接，对端**恒为 `127.0.0.1`**，于是所有公网用户共用同一个锁定桶：
+/// 任意匿名者在公网打 5 次错密码，就把管理员一起锁在门外（实测 2026-12-09：
+/// 用代理出口 A 打 5 次，立刻从出口 B 登录得到 429）。
+///
+/// 同一个进程里 IP 审计日志早就用对了 —— `http::ip_security_guard` 调
+/// [`ip_util::extract_client_ip`]，它读 `CF-Connecting-IP` 等代理头，
+/// 且**只在 TCP 对端是 loopback 时才采信**（直连公网的伪造头无效，见
+/// `ip_util::extract_client_ip` 的判据与其单元测试）。锁定键漏用了它，
+/// 于是「谁能锁死管理员」这件事与攻击者的努力程度无关，只与是否踩中
+/// 那个共享桶有关。
+fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
+    let trust_proxy = crate::server::core::security_store::current_config().trust_proxy_headers;
+    crate::server::core::ip_util::extract_client_ip(headers, Some(addr.ip()), trust_proxy)
+        .parse()
+        // 解析不出来就退回对端地址：宁可退回旧行为，也不能把锁定整体关掉。
+        .unwrap_or_else(|_| addr.ip())
+}
+
 /// `GET /api/panel/captcha` —— 签发一道 ALTCHA challenge（登录页加载时领）。
 ///
 /// 挂 public：领题时用户还没有任何凭证。响应是**裸 challenge JSON**
 /// （不带管理 API 的 success/data 信封）—— 官方 widget 直接读顶层字段，
 /// 包了信封它就解析失败（altcha-lib 的 challengeHandler 同样发裸对象）。
 /// 开关关闭时回 400 —— 前端据此隐藏验证行。
-pub async fn captcha_challenge(State(state): State<ServerState>) -> Response {
+pub async fn captcha_challenge(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+) -> Response {
     let config = config::current();
     if config::captcha::CaptchaSettings::from_config(&config).provider != "altcha" {
         return errors::management_error(409, "当前使用 Turnstile，请刷新登录页后完成验证");
     }
-    match altcha::challenge(state.local_panel) {
-        Some(challenge) => crate::server::http::raw_json(challenge),
-        None => errors::management_error(400, "机器人校验未启用"),
+    // 签发来源决定「刷题时先淘汰谁」，必须用真实客户端 IP —— 隧道下对端恒为
+    // 127.0.0.1，用它分桶等于全网共用一个配额。
+    let source = client_ip(&headers, addr);
+    match altcha::challenge(state.local_panel, source) {
+        Ok(challenge) => crate::server::http::raw_json(challenge),
+        Err(altcha::IssueError::Disabled) => errors::management_error(400, "机器人校验未启用"),
+        Err(altcha::IssueError::Busy) => errors::management_error(429, "人机验证请求过多，请稍后重试"),
     }
 }
 
@@ -314,7 +344,7 @@ pub async fn panel_setup(
         Ok(true) => {
             logging::log(
                 "[Security]",
-                &format!("✅ 管理员「{username}」注册完成（{}）", addr.ip()),
+                &format!("✅ 管理员「{username}」注册完成（{}）", client_ip(&headers, addr)),
             );
             issue_response(access::IssuedSession::new_session(), tokens_in_body(&headers, &query))
         }
@@ -339,9 +369,12 @@ pub async fn panel_login(
     }
     let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
     let username = body_str(&payload, "username");
-    let ip_text = addr.ip().to_string();
-    if access::login_locked(addr.ip()) {
-        logging::log("[Security]", &format!("❌ 面板登录已锁定（{}）", addr.ip()));
+    // 锁定键用真实客户端 IP（见 `client_ip`）——不能用 TCP 对端，否则 CF 隧道
+    // 下所有人共用 `127.0.0.1` 一个桶，任何人都能锁死管理员。
+    let source = client_ip(&headers, addr);
+    let ip_text = source.to_string();
+    if access::login_locked(source) {
+        logging::log("[Security]", &format!("❌ 面板登录已锁定（{}）", source));
         crate::server::core::notifications::notify_login_failure(
             "账号密码",
             &username,
@@ -350,6 +383,10 @@ pub async fn panel_login(
         );
         return management_error(429, "登录失败次数过多，请 5 分钟后再试");
     }
+    // ── 人机验证排在锁定判断**之后**、密码校验之前 ─────────────
+    // 顺序是安全边界的一部分：锁定分支不校验 captcha，所以它绝不能成为
+    // 攻击者零成本的入口。放在这里，任何一次密码尝试都必须先付一次 PoW
+    // （≈2–4 秒算力），批量爆破的成本从「零」变成「逐请求有成本」。
     if let Err(response) = check_captcha(&payload, state.local_panel).await {
         return response;
     }
@@ -359,9 +396,9 @@ pub async fn panel_login(
         .unwrap_or("");
 
     if !access::verify_login(&username, password) {
-        access::record_login_failure(addr.ip());
-        logging::log("[Security]", &format!("❌ 面板登录失败（{}）", addr.ip()));
-        let reason = if access::login_locked(addr.ip()) {
+        access::record_login_failure(source);
+        logging::log("[Security]", &format!("❌ 面板登录失败（{}）", source));
+        let reason = if access::login_locked(source) {
             "账号或密码不正确（连续失败已触发 5 分钟临时锁定）"
         } else {
             "账号或密码不正确"
@@ -374,7 +411,7 @@ pub async fn panel_login(
         );
         return management_error(401, "账号或密码不正确");
     }
-    access::clear_login_failures(addr.ip());
+    access::clear_login_failures(source);
     crate::server::core::notifications::notify_login_success("账号密码", &username, &ip_text);
     // 判定依据跟着日志走：中转环境下「令牌到底走没走响应体」是排查
     // 「登录成功却被弹回登录页」的第一个分叉点 —— 标记头有没有穿过来、
@@ -484,6 +521,75 @@ pub async fn panel_logout(headers: HeaderMap) -> Response {
 
 fn management_error(status: i32, message: &str) -> Response {
     errors::management_error(status, message)
+}
+
+#[cfg(test)]
+mod client_ip_tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderName, HeaderValue};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    fn headers_with(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn sock(ip: [u8; 4]) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), 51234)
+    }
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    /// 核心回归：**CF 隧道下两个不同的公网来源必须落到不同的锁定桶**。
+    ///
+    /// 这就是本次漏洞本身 —— 从前用的是 `ConnectInfo`（对端恒 `127.0.0.1`），
+    /// 于是下列两侧都得 `127.0.0.1`，一个匿名者打 5 次就把管理员一起锁死
+    /// （2026-12-10 实测：代理出口 A 触发、出口 B 立刻 429）。
+    #[test]
+    fn tunnel_sources_get_distinct_buckets() {
+        let peer = sock([127, 0, 0, 1]); // cloudflared 在本机建连
+        let a = client_ip(&headers_with(&[("cf-connecting-ip", "203.0.113.7")]), peer);
+        let b = client_ip(&headers_with(&[("cf-connecting-ip", "198.51.100.9")]), peer);
+        assert_eq!(a, ip("203.0.113.7"));
+        assert_eq!(b, ip("198.51.100.9"));
+        assert_ne!(a, b, "不同公网来源必须分属不同锁定桶");
+    }
+
+    /// 直连部署（对端不是 loopback）时，客户端自带的代理头一律不可采信 ——
+    /// 否则攻击者伪造 `CF-Connecting-IP` 就能把别人锁死。
+    #[test]
+    fn direct_peer_ignores_spoofed_proxy_headers() {
+        let got = client_ip(
+            &headers_with(&[
+                ("cf-connecting-ip", "203.0.113.7"),
+                ("x-forwarded-for", "198.51.100.9"),
+                ("x-real-ip", "192.0.2.1"),
+            ]),
+            sock([198, 51, 100, 44]),
+        );
+        assert_eq!(got, ip("198.51.100.44"), "直连对端的伪造头必须被忽略");
+    }
+
+    /// 没有任何代理头时退回 TCP 对端（行为与改动前一致，不会把锁定关掉）。
+    #[test]
+    fn missing_proxy_headers_fall_back_to_peer() {
+        assert_eq!(client_ip(&HeaderMap::new(), sock([127, 0, 0, 1])), ip("127.0.0.1"));
+    }
+
+    /// 解析不出的代理头不能 panic，也不能让锁定失效 —— 退回对端。
+    #[test]
+    fn unparsable_header_falls_back_to_peer() {
+        let got = client_ip(&headers_with(&[("cf-connecting-ip", "not-an-ip")]), sock([127, 0, 0, 1]));
+        assert_eq!(got, ip("127.0.0.1"));
+    }
 }
 
 #[cfg(test)]

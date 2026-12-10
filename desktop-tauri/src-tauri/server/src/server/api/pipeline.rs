@@ -548,6 +548,30 @@ pub fn request_source(
     }
 }
 
+/// 头部识别失败（`other`）时，尝试从 system prompt 的身份自述补充**显示来源**。
+///
+/// 设计红线（见请求日志「来源」列）：
+///   · 只在 `client == "other"` 时生效，绝不覆盖 UA / 声明头 / 自定义规则已认出的客户端；
+///   · 只改 `client` 与 evidence 的显示字段，**不动 behavior_client** —— 模型选择
+///     与协议兼容只认严格 UA 识别，显示规则不得改变转发行为；
+///   · evidence.method 记为 `prompt_identity`，前端据此显示「提示词自述」识别依据。
+pub fn refine_source_from_prompt(
+    source: &mut crate::server::request_stats::RequestSource,
+    payload: &Value,
+) {
+    if source.client != crate::server::core::client::CLIENT_OTHER { return; }
+    let Some(text) = crate::server::core::client::prompt_identity::system_text_from_payload(payload) else { return; };
+    let Some(found) = crate::server::core::client::prompt_identity::from_system_text(text) else { return; };
+    source.client = found.name.clone();
+    if let Some(evidence) = source.evidence.as_mut() {
+        evidence.method = "prompt_identity".into();
+        evidence.client_id = String::new();
+        evidence.client_name = found.name;
+        evidence.matched_header = "system_prompt".into();
+        evidence.matched_pattern = found.evidence;
+    }
+}
+
 // ─── 请求记账（请求统计的唯一写入点）────────────────────────
 
 /// 一条请求的收尾上下文：流式分支要把它交给响应流，等流真的结束时再记账。

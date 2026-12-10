@@ -24,11 +24,12 @@
 //! ── 密钥与状态 ──────────────────────────────────────────────
 //! secret 首次使用时生成（32 字节 hex）落库（`kv` 的 `panelAltchaSecret`，
 //! 见 `RESERVED_KV_KEYS`——**配置写入绝不能动它**），此后常驻；只经 HMAC
-//! 使用，从不外发。台账（challenge → 过期时刻）在内存：进程重启清空，
+//! 使用，从不外发。台账（challenge → 过期时刻 + 签发来源）在内存：进程重启清空，
 //! 重启窗口内已下发未用的 challenge 重放一次的风险由 10 分钟过期兜底 ——
 //! 登录页拿到题到提交之间通常只有几秒。
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -48,12 +49,29 @@ const MAXNUMBER_MIN: u32 = 50_000;
 const MAXNUMBER_MAX: u32 = 100_000;
 /// 台账容量上限：忘清理也只占这点内存（每条 ~几十字节）
 const STORE_CAP: usize = 4096;
+/// 新题的**保护期**：签发未满这段时间的题不参与「腾位置」淘汰。
+///
+/// 登录页领题到提交通常只有几秒，两分钟足够覆盖慢手速与页面重试；保护期
+/// 内一律不动，是因为这段时间里每一道题都可能是真人**正在解的那一道**。
+const GRACE_MS: i64 = 2 * 60 * 1000;
 
-/// challenge → 过期时刻（毫秒）。键就是 challenge 的 hex —— 台账只认
+/// 台账条目：过期时刻 + 签发来源。
+///
+/// 来源只用于「腾位置时先淘汰谁」，不参与验证 —— 验证只认 challenge 本身
+/// （见 [`verify`]）。带上它是为了把刷题的代价限制在刷题者自己身上。
+#[derive(Clone, Debug)]
+struct Issued {
+    /// 过期时刻（毫秒）
+    expires_at: i64,
+    /// 签发时的真实客户端 IP（见 `api::panel::client_ip`）
+    source: IpAddr,
+}
+
+/// challenge → 台账条目。键就是 challenge 的 hex —— 台账只认
 /// 「本服务器签发过的题」，客户端自造的题不在案，直接拒。
-static STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+static STORE: OnceLock<Mutex<HashMap<String, Issued>>> = OnceLock::new();
 
-fn store() -> &'static Mutex<HashMap<String, i64>> {
+fn store() -> &'static Mutex<HashMap<String, Issued>> {
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -105,11 +123,22 @@ pub fn enabled(local_panel: bool) -> bool {
     config::current().captcha_enabled(local_panel)
 }
 
+/// 签发被拒的原因（端点据此选 400 / 429）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssueError {
+    /// 设置里关掉了人机验证。
+    Disabled,
+    /// 台账被保护期内的新题占满：判为刷题，**拒绝签发**，而不是牺牲别人
+    /// 手里正在解的题。
+    Busy,
+}
+
 /// 签发一道 challenge（登录页的 `GET /api/panel/captcha` 用）。
-/// 开关关闭时返回 `None`（端点回 400，前端跳过校验）。
-pub fn challenge(local_panel: bool) -> Option<Value> {
+///
+/// `source` 是调用方的真实客户端 IP，只用来决定「腾位置时先淘汰谁的题」。
+pub fn challenge(local_panel: bool, source: IpAddr) -> Result<Value, IssueError> {
     if !enabled(local_panel) {
-        return None;
+        return Err(IssueError::Disabled);
     }
     let salt = access::random_hex(12);
     let maxnumber = random_range(MAXNUMBER_MIN, MAXNUMBER_MAX);
@@ -123,15 +152,18 @@ pub fn challenge(local_panel: bool) -> Option<Value> {
             Err(poisoned) => poisoned.into_inner(),
         };
         let now = now_ms();
-        // 顺手清过期 + 超容量时先扔最早过期的（容量只是防御性的兜底）
-        table.retain(|_, expires| *expires > now);
-        if table.len() >= STORE_CAP {
-            table.retain(|_, _| false);
+        // 顺手清过期的
+        table.retain(|_, issued| issued.expires_at > now);
+        if !make_room(&mut table, source, now) {
+            return Err(IssueError::Busy);
         }
-        table.insert(challenge_hex.clone(), now + CHALLENGE_TTL_MS);
+        table.insert(
+            challenge_hex.clone(),
+            Issued { expires_at: now + CHALLENGE_TTL_MS, source },
+        );
     }
 
-    Some(json!({
+    Ok(json!({
         "algorithm": "SHA-256",
         "challenge": challenge_hex,
         "maxnumber": maxnumber,
@@ -189,7 +221,7 @@ pub fn verify(token: &str) -> Result<(), String> {
         Err(poisoned) => poisoned.into_inner(),
     };
     match table.remove(challenge_field) {
-        Some(expires) if expires > now_ms() => Ok(()),
+        Some(issued) if issued.expires_at > now_ms() => Ok(()),
         _ => Err("机器人校验已过期，请刷新页面重试".to_string()),
     }
 }
@@ -200,3 +232,122 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
+
+/// 台账满额时腾出位置，返回「能否签发」。
+///
+/// ── 为什么按来源先淘汰 ────────────────────────────────────────
+/// 领题端点免鉴权，刷题零成本。旧实现满额时 `retain(|_, _| false)` 全清，
+/// 任何匿名脚本刷满 4096 道就能让正在登录的真人提交时报「校验已过期」；
+/// 只改成「淘汰最快到期的那几条」同样不行 —— 到期时刻随签发递增，真人的题
+/// 一定比攻击者随后刷的旧，反而**第一个**被淘汰（实测该回归点必挂）。
+///
+/// 正确的取舍是让淘汰**跟着来源走**：台账满时先丢发起者自己签发的题，刷题
+/// 者只会踩自己的题，别人手里正在解的题一道都不动；只有多方同时涌入、且
+/// 全部还在保护期内（[`GRACE_MS`]）时才拒绝签发 —— 宁可让新来的稍后重试，
+/// 也不销毁已经在解的那一道。
+fn make_room(table: &mut HashMap<String, Issued>, source: IpAddr, now: i64) -> bool {
+    // 保护期内最早签发的时刻：早于它（含）的题已经过了「正在解」的窗口
+    let idle_before = now + CHALLENGE_TTL_MS - GRACE_MS;
+    while table.len() >= STORE_CAP {
+        let victim = oldest_key(table, |issued| issued.source == source)
+            .or_else(|| oldest_key(table, |issued| issued.expires_at <= idle_before));
+        match victim {
+            Some(key) => {
+                table.remove(&key);
+            }
+            // 满额且全是别人的新题：刷题特征，拒绝签发
+            None => return false,
+        }
+    }
+    true
+}
+
+/// 满足条件的最早到期条目（= 最早签发）。只做一次线性扫描，不克隆整表。
+fn oldest_key(table: &HashMap<String, Issued>, pick: impl Fn(&Issued) -> bool) -> Option<String> {
+    table
+        .iter()
+        .filter(|(_, issued)| pick(issued))
+        .min_by_key(|(_, issued)| issued.expires_at)
+        .map(|(key, _)| key.clone())
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    fn put(table: &mut HashMap<String, Issued>, key: &str, expires_at: i64, source: &str) {
+        table.insert(key.to_string(), Issued { expires_at, source: ip(source) });
+    }
+
+    /// 核心回归：单个来源把台账刷爆，**不能挤掉别的来源手里正在解的题**。
+    ///
+    /// 旧实现（满额清空 / 按到期淘汰）在这条上必挂：前者一道不剩，后者把
+    /// 最早签发的受害者题先扔掉。
+    #[test]
+    fn flood_from_one_source_cannot_evict_others() {
+        let now = now_ms();
+        let mut table: HashMap<String, Issued> = HashMap::new();
+        put(&mut table, "victim", now + CHALLENGE_TTL_MS, "203.0.113.9");
+
+        let attacker = ip("198.51.100.7");
+        for i in 0..(STORE_CAP * 2) {
+            assert!(make_room(&mut table, attacker, now), "刷题者应当只消耗自己的配额");
+            put(&mut table, &format!("flood-{i}"), now + CHALLENGE_TTL_MS, "198.51.100.7");
+        }
+        assert!(table.contains_key("victim"), "别人手里正在解的题不能被刷题挤掉");
+        assert!(table.len() <= STORE_CAP, "在案条数必须被 STORE_CAP 限住");
+    }
+
+    /// 多方同时涌入、且全部在保护期内：拒绝签发，而不是删掉任何一道。
+    #[test]
+    fn all_fresh_pool_refuses_instead_of_dropping_tickets() {
+        let now = now_ms();
+        let mut table: HashMap<String, Issued> = HashMap::new();
+        for i in 0..STORE_CAP {
+            put(&mut table, &format!("fresh-{i}"), now + CHALLENGE_TTL_MS, &format!("10.0.{}.{}", i / 250, i % 250));
+        }
+        assert!(!make_room(&mut table, ip("203.0.113.9"), now));
+        assert_eq!(table.len(), STORE_CAP, "拒绝签发时不得删改在案条目");
+    }
+
+    /// 过了保护期的闲置题可以回收，为新人腾位置。
+    #[test]
+    fn entries_beyond_grace_are_reclaimed() {
+        let now = now_ms();
+        let mut table: HashMap<String, Issued> = HashMap::new();
+        // 5 分钟前签发：已过 2 分钟保护期
+        for i in 0..STORE_CAP {
+            put(&mut table, &format!("idle-{i}"), now + CHALLENGE_TTL_MS / 2, &format!("10.1.{}.{}", i / 250, i % 250));
+        }
+        assert!(make_room(&mut table, ip("203.0.113.9"), now));
+        assert_eq!(table.len(), STORE_CAP - 1);
+    }
+
+    /// 淘汰后容量不超过上限（不会无界增长）。
+    #[test]
+    fn capacity_is_bounded() {
+        let mut table: HashMap<String, Issued> = HashMap::new();
+        let attacker = ip("198.51.100.7");
+        for i in 0..(STORE_CAP + 5_000) {
+            assert!(make_room(&mut table, attacker, 0));
+            put(&mut table, &format!("c-{i}"), i as i64, "198.51.100.7");
+        }
+        assert!(table.len() <= STORE_CAP, "在案条数必须被 STORE_CAP 限住，实际 {}", table.len());
+    }
+
+    /// 未满时不淘汰任何条目。
+    #[test]
+    fn under_capacity_keeps_everything() {
+        let mut table: HashMap<String, Issued> = HashMap::new();
+        for i in 0..10 {
+            put(&mut table, &format!("k-{i}"), i as i64, "203.0.113.9");
+        }
+        assert!(make_room(&mut table, ip("198.51.100.7"), now_ms()));
+        assert_eq!(table.len(), 10);
+    }
+}
+

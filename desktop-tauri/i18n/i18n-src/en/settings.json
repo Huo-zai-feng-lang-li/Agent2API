@@ -1530,6 +1530,7 @@
   "调用后快速补查、空闲账号自动降频、禁用账号策略与同出口错峰": "Fast post-call rechecks, idle throttling, disabled accounts, and shared-egress staggering",
   "调用后补查最小间隔": "Minimum post-call recheck interval",
   "调用方声明": "Caller declaration",
+  "提示词自述身份": "Identity stated in system prompt",
   "调用结束后至少等待该时长再补查，避免查到未扣费的旧值（默认 10 秒）": "Wait at least this long after a call finishes before rechecking to avoid stale readings (default 10 s)",
   "调试报文": "Debug Payloads",
   "调试模式": "Debug mode",

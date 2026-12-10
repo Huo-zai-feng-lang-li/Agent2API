@@ -1531,6 +1531,7 @@
   "调用后快速补查、空闲账号自动降频、禁用账号策略与同出口错峰": "Reverificação rápida, redução ociosa, contas desativadas e escalonamento",
   "调用后补查最小间隔": "Intervalo mínimo pós-chamada",
   "调用方声明": "Declaração do solicitante",
+  "提示词自述身份": "Identidade declarada no prompt do sistema",
   "调用结束后至少等待该时长再补查，避免查到未扣费的旧值（默认 10 秒）": "Aguarde ao menos este tempo após uma chamada para evitar leituras desatualizadas (padrão 10 s)",
   "调试报文": "Payloads de debug",
   "调试模式": "Modo de depuração",

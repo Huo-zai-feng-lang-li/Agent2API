@@ -58,12 +58,24 @@ type Translate = (text: string) => string
 export function extractClientFromUserAgent(ua?: string | null): string {
   const raw = String(ua ?? '').trim()
   if (!raw) return ''
-  // 跳过纯浏览器前缀 Mozilla/5.0 (...)，优先取非通用产品标识
-  const tokens = raw.split(/\s+/).map(part => part.split('/')[0].trim()).filter(Boolean)
-  for (const token of tokens) {
-    const lower = token.toLowerCase()
-    if (lower === 'mozilla' || lower === 'applewebkit' || lower === 'safari' || lower === 'chrome' || lower === 'edg') continue
-    if (token.startsWith('(') || token.endsWith(')') || token.endsWith(';')) continue
+  // 通用平台 / 引擎词，不是客户端产品名。浏览器式 UA 里 (Windows NT 10.0;
+  // Win64; x64) 曾把 NT 误当成产品名显示，这里连同平台词一起排除。
+  const generic = new Set([
+    'mozilla', 'applewebkit', 'webkit', 'safari', 'chrome', 'chromium', 'edg', 'edge', 'opr', 'opera',
+    'khtml', 'gecko', 'like', 'version', 'compatible',
+    'windows', 'nt', 'win64', 'win32', 'wow64', 'x64', 'x86', 'macintosh', 'mac', 'linux', 'x11',
+  ])
+  let depth = 0
+  for (const part of raw.split(/\s+/)) {
+    const opens = (part.match(/\(/g) || []).length
+    const closes = (part.match(/\)/g) || []).length
+    const before = depth
+    depth = Math.max(0, depth + opens - closes)
+    // 括号段内是平台/引擎注释，且沾括号的 token 本身不是产品名
+    if (before > 0 || opens > 0 || closes > 0) continue
+    const token = part.split('/')[0].trim()
+    if (!token || generic.has(token.toLowerCase())) continue
+    if (token.endsWith(';') || token.endsWith(',')) continue
     return token
   }
   return ''

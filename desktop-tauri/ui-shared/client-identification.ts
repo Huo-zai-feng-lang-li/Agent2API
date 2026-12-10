@@ -70,6 +70,7 @@ export function clientMethodLabel(method: string | undefined, t: Translate): str
     case 'builtin_header': return t('客户端专用请求头')
     case 'custom_rule': return t('自定义识别规则')
     case 'declared': return t('调用方声明')
+    case 'prompt_identity': return t('提示词自述身份')
     case 'unknown': return t('未匹配已知客户端')
     case 'ambiguous': return t('多个客户端标识冲突')
     case 'invalid': return t('客户端标识无效或重复')

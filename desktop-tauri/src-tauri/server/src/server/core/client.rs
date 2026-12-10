@@ -3,6 +3,7 @@
 pub mod catalog;
 mod evidence;
 mod matcher;
+pub mod prompt_identity;
 
 pub use catalog::{ClientRule, ClientSettings};
 pub use evidence::ClientEvidence;

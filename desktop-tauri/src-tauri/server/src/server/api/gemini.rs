@@ -223,7 +223,7 @@ async fn handle_generate(
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
     let started_at = logging::now_ms();
-    let source = pipeline::request_source(&headers, key_identity);
+    let mut source = pipeline::request_source(&headers, key_identity);
     let action = if stream {
         "streamGenerateContent"
     } else {
@@ -237,6 +237,8 @@ async fn handle_generate(
         record_early_failure(&state, started_at, &raw_model, "", "gemini", &source, &error);
         return gemini_error_response(&error);
     };
+    // 头部识别失败时，用 systemInstruction 的自述补显示来源（不动 behavior_client）
+    pipeline::refine_source_from_prompt(&mut source, &raw);
 
     let (native, mut chat_body) = match NativeRequest::prepare(WireProtocol::Gemini, raw.clone()) {
         Ok(pair) => pair,
