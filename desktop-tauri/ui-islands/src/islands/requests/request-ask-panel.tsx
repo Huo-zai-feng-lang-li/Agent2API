@@ -30,10 +30,6 @@ export type AskPayload = {
   history: Array<{ role: 'user' | 'assistant'; content: string }>
 }
 
-export type RequestAskPanelHandle = {
-  focus: () => void
-}
-
 type StoredTurn = {
   q: string
   a: string
@@ -108,30 +104,23 @@ function writeThread(requestId: string, turns: StoredTurn[]) {
   }
 }
 
-export const RequestAskPanel = React.forwardRef<RequestAskPanelHandle, {
-  requestId: string
-  rowId?: number
-  requestKey: string
-  onAsk: (payload: AskPayload) => Promise<AskAnswer>
-}>(function RequestAskPanel({
+export function RequestAskPanel({
   requestId,
   rowId,
   requestKey,
   onAsk,
-}, ref) {
-  const rootRef = React.useRef<HTMLDivElement | null>(null)
+}: {
+  requestId: string
+  rowId?: number
+  requestKey: string
+  onAsk: (payload: AskPayload) => Promise<AskAnswer>
+}) {
   const seqRef = React.useRef(0)
+  const threadRef = React.useRef<HTMLDivElement | null>(null)
   const [turns, setTurns] = React.useState<StoredTurn[]>(() => readThread(requestId))
   const [question, setQuestion] = React.useState('')
   const [asking, setAsking] = React.useState(false)
   const [error, setError] = React.useState('')
-
-  React.useImperativeHandle(ref, () => ({
-    focus() {
-      rootRef.current?.scrollIntoView({ block: 'nearest' })
-      rootRef.current?.querySelector('textarea')?.focus()
-    },
-  }), [])
 
   React.useEffect(() => {
     seqRef.current += 1
@@ -140,6 +129,11 @@ export const RequestAskPanel = React.forwardRef<RequestAskPanelHandle, {
     setQuestion('')
     setTurns(requestId ? readThread(requestId) : [])
   }, [requestId, requestKey])
+
+  React.useEffect(() => {
+    const node = threadRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [turns.length, asking])
 
   const submit = React.useCallback(async () => {
     const text = question.trim()
@@ -188,10 +182,7 @@ export const RequestAskPanel = React.forwardRef<RequestAskPanelHandle, {
   }, [requestId])
 
   return (
-    <div
-      ref={rootRef}
-      className='sticky bottom-0 z-20 -mx-5 mt-3 border-t border-hairline bg-surface/95 px-5 py-2.5 backdrop-blur-md shadow-[0_-6px_20px_-12px_rgba(0,0,0,0.55)]'
-    >
+    <div className='mt-3 border-t border-hairline pt-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
           <span className='text-[11.5px] font-medium text-foreground'>{t('就这条对话继续问')}</span>
@@ -205,7 +196,7 @@ export const RequestAskPanel = React.forwardRef<RequestAskPanelHandle, {
       </div>
 
       {turns.length ? (
-        <div className='mt-2 flex max-h-56 flex-col gap-2.5 overflow-y-auto pr-1'>
+        <div ref={threadRef} className='mt-2 flex max-h-64 flex-col gap-2.5 overflow-y-auto pr-1'>
           {turns.map((turn, index) => (
             <div key={`${turn.ts}:${index}`} className='flex min-w-0 flex-col gap-1.5'>
               <div className='text-[11.5px] leading-relaxed text-muted-foreground'>
@@ -270,4 +261,4 @@ export const RequestAskPanel = React.forwardRef<RequestAskPanelHandle, {
       {error ? <div className='mt-1.5 text-[11.5px] text-danger'>{error}</div> : null}
     </div>
   )
-})
+}

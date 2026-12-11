@@ -412,6 +412,7 @@
   "你": "You",
   "参考": "Reference",
   "继续问": "Ask follow-up",
+  "收起继续问": "Hide follow-up",
   "就这条对话继续问": "Ask about this conversation",
   "只读原文，不写请求日志": "Reads the raw transcript only; does not write request logs",
   "回答中…": "Answering…",

@@ -232,10 +232,13 @@ export function RequestConversationPreview({
   const seqRef = useRef(0)
 
   const [askTurns, setAskTurns] = useState<MobileAskTurn[]>(() => readMobileAskThread(requestId))
+  const [askOpen, setAskOpen] = useState(false)
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
   const [askError, setAskError] = useState('')
   const askSeqRef = useRef(0)
+  const askThreadRef = useRef<HTMLDivElement | null>(null)
+  const askCardRef = useRef<HTMLDivElement | null>(null)
 
   const cacheKey = `${requestId}:${roleFilter}`
 
@@ -251,8 +254,25 @@ export function RequestConversationPreview({
     setAsking(false)
     setAskError('')
     setQuestion('')
+    setAskOpen(false)
     setAskTurns(requestId ? readMobileAskThread(requestId) : [])
   }, [requestId])
+
+  useEffect(() => {
+    if (!askOpen) return
+    const node = askThreadRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [askOpen, askTurns.length, asking])
+
+  useEffect(() => {
+    if (!askOpen) return
+    const node = askCardRef.current
+    if (!node) return
+    const frame = window.requestAnimationFrame(() => {
+      node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [askOpen])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -354,18 +374,27 @@ export function RequestConversationPreview({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--fc-text)' }}>对话预览</span>
         {!rawLoading && !rawError && turns.length > 0 ? (
-          <button
-            type='button'
-            className='fc-btn is-sm is-pill'
-            disabled={summaryLoading}
-            onClick={() => void handleSummarize()}
-          >
-            {summaryLoading ? '总结中…' : summaryData ? '重新总结' : '✨ AI 总结'}
-          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type='button'
+              className='fc-btn is-sm is-pill'
+              disabled={summaryLoading}
+              onClick={() => void handleSummarize()}
+            >
+              {summaryLoading ? '总结中…' : summaryData ? '重新总结' : '✨ AI 总结'}
+            </button>
+            <button
+              type='button'
+              className='fc-btn is-sm is-primary is-pill'
+              onClick={() => setAskOpen(v => !v)}
+            >
+              {askOpen ? '收起继续问' : '继续问'}
+            </button>
+          </div>
         ) : null}
       </div>
 
-      {(summaryData || summaryError || summaryLoading) ? (
+      {(summaryData || summaryError || summaryLoading || askOpen) ? (
         <div
           className='fc-inner-block'
           style={{
@@ -396,6 +425,134 @@ export function RequestConversationPreview({
               }}
             >
               {summaryData.summary}
+            </div>
+          ) : null}
+
+          {askOpen ? (
+            <div
+              ref={askCardRef}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                borderTop: '1px solid var(--fc-divider)',
+                paddingTop: 8,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--fc-text)' }}>就这条对话继续问</span>
+                  <span style={{ fontSize: 11, color: 'var(--fc-text-tertiary)' }}>只读原文，不写请求日志</span>
+                </div>
+                {askTurns.length ? (
+                  <button
+                    type='button'
+                    className='fc-btn is-sm is-pill'
+                    disabled={asking}
+                    onClick={clearAsk}
+                  >
+                    清空
+                  </button>
+                ) : null}
+              </div>
+
+              {askTurns.length ? (
+                <div
+                  ref={askThreadRef}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    maxHeight: 280,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {askTurns.map((turn, index) => (
+                    <div key={`${turn.ts}:${index}`} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--fc-text-secondary)' }}>
+                        <b style={{ color: 'var(--fc-text)' }}>你：</b>
+                        <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{turn.q}</span>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          lineHeight: 1.55,
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                          color: 'var(--fc-text)',
+                          background: 'var(--fc-card)',
+                          border: '1px solid var(--fc-divider)',
+                          borderRadius: 10,
+                          padding: '8px 10px',
+                        }}
+                      >
+                        {turn.a}
+                      </div>
+                      {turn.citations.length ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                          <span style={{ fontSize: 10.5, color: 'var(--fc-text-tertiary)' }}>参考</span>
+                          {turn.citations.map((citation, citationIndex) => (
+                            <span
+                              key={`${citation.index}:${citationIndex}`}
+                              title={citation.excerpt || ''}
+                              style={{
+                                fontSize: 10.5,
+                                color: 'var(--fc-text-secondary)',
+                                border: '1px solid var(--fc-divider)',
+                                borderRadius: 999,
+                                padding: '2px 7px',
+                                maxWidth: '100%',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {citation.label || `第 ${citation.index} 条`}
+                              {citation.tool ? ` · ${citation.tool}` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className='fc-inner-block'
+                  style={{ fontSize: 12.5, lineHeight: 1.55, color: 'var(--fc-text-secondary)' }}
+                >
+                  还没有追问。可以问“第 3 步具体改了什么参数？”这类细节。
+                </div>
+              )}
+
+              {asking ? (
+                <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>正在查找原文并回答…</div>
+              ) : null}
+
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
+                <textarea
+                  className='fc-textarea'
+                  rows={2}
+                  maxLength={ASK_MAX_QUESTION_CHARS}
+                  value={question}
+                  disabled={asking}
+                  placeholder='例如：第 3 步到底改了什么参数？'
+                  aria-label='就这条对话继续问'
+                  style={{ flex: 1, minHeight: 48, maxHeight: 120, resize: 'none', fontSize: 12.5 }}
+                  onChange={event => setQuestion(event.target.value)}
+                />
+                <button
+                  type='button'
+                  className='fc-btn is-sm is-primary is-pill'
+                  disabled={!question.trim() || asking}
+                  onClick={() => void handleAsk()}
+                >
+                  {asking ? '回答中…' : '发送'}
+                </button>
+              </div>
+              {askError ? (
+                <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>{askError}</div>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -471,131 +628,7 @@ export function RequestConversationPreview({
           )}
         </>
       )}
-      {!rawLoading && !rawError && turns.length > 0 ? (
-        <div
-          className='fc-ask-dock'
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-            position: 'sticky',
-            bottom: 0,
-            zIndex: 20,
-            background: 'var(--fc-bg)',
-            borderTop: '1px solid var(--fc-divider)',
-            paddingTop: 8,
-            paddingBottom: 'calc(8px + env(safe-area-inset-bottom))',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--fc-text)' }}>
-                就这条对话继续问
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--fc-text-tertiary)', marginTop: 2 }}>
-                只读原文，不写请求日志
-              </div>
-            </div>
-            {askTurns.length ? (
-              <button
-                type='button'
-                className='fc-btn is-sm is-pill'
-                disabled={asking}
-                onClick={clearAsk}
-              >
-                清空
-              </button>
-            ) : null}
-          </div>
 
-          {askTurns.length ? (
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 9,
-                maxHeight: 280,
-                overflowY: 'auto',
-                paddingRight: 2,
-              }}
-            >
-              {askTurns.map((turn, index) => (
-                <div key={`${turn.ts}:${index}`} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  <div style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--fc-text-secondary)' }}>
-                    <b style={{ color: 'var(--fc-text)' }}>你：</b>
-                    <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{turn.q}</span>
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12.5,
-                      lineHeight: 1.55,
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-word',
-                      color: 'var(--fc-text)',
-                      background: 'var(--fc-card)',
-                      border: '1px solid var(--fc-divider)',
-                      borderRadius: 10,
-                      padding: '8px 10px',
-                    }}
-                  >
-                    {turn.a}
-                  </div>
-                  {turn.citations.length ? (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
-                      <span style={{ fontSize: 10.5, color: 'var(--fc-text-tertiary)' }}>参考</span>
-                      {turn.citations.map((citation, citationIndex) => (
-                        <span
-                          key={`${citation.index}:${citationIndex}`}
-                          title={citation.excerpt || ''}
-                          style={{
-                            fontSize: 10.5,
-                            color: 'var(--fc-text-secondary)',
-                            border: '1px solid var(--fc-divider)',
-                            borderRadius: 999,
-                            padding: '2px 7px',
-                            maxWidth: '100%',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {citation.label || `第 ${citation.index} 条`}
-                          {citation.tool ? ` · ${citation.tool}` : ''}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          <textarea
-            className='fc-textarea'
-            rows={2}
-            maxLength={ASK_MAX_QUESTION_CHARS}
-            value={question}
-            disabled={asking}
-            placeholder='例如：第 3 步到底改了什么参数？'
-            aria-label='就这条对话继续问'
-            style={{ minHeight: 56, resize: 'vertical', fontSize: 12.5 }}
-            onChange={event => setQuestion(event.target.value)}
-          />
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button
-              type='button'
-              className='fc-btn is-sm is-primary is-pill'
-              disabled={!question.trim() || asking}
-              onClick={() => void handleAsk()}
-            >
-              {asking ? '回答中…' : '发送'}
-            </button>
-          </div>
-          {askError ? (
-            <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>{askError}</div>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   )
 }

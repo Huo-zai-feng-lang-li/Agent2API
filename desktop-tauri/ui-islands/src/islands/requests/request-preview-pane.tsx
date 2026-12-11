@@ -15,7 +15,6 @@ import {
   RequestAskPanel,
   type AskAnswer,
   type AskPayload,
-  type RequestAskPanelHandle,
 } from './request-ask-panel'
 
 const INITIAL_VISIBLE_ITEMS = 12
@@ -23,7 +22,7 @@ const LOAD_MORE_STEP = 20
 const TOP_SCROLL_THRESHOLD_PX = 140
 const MAX_FULL_HTML_CHARS = 96000
 const ROLE_FILTER_STORAGE_KEY = 'wb.requestPreviewRoleFilter'
-const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v4'
+const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v5'
 const SUMMARY_CACHE_LIMIT = 40
 
 type RoleFilter = 'all' | 'user' | 'assistant'
@@ -302,8 +301,9 @@ export function PreviewPane({
   const [summaryEntry, setSummaryEntry] = React.useState<SummaryCacheEntry | null>(null)
   const [summaryError, setSummaryError] = React.useState('')
   const [summaryCollapsed, setSummaryCollapsed] = React.useState(false)
+  const [askOpen, setAskOpen] = React.useState(false)
+  const askPanelRef = React.useRef<HTMLDivElement | null>(null)
   const summarySeqRef = React.useRef(0)
-  const askRef = React.useRef<RequestAskPanelHandle>(null)
 
   const anchoredKeyRef = React.useRef('')
   const prependAnchorRef = React.useRef<PrependAnchor | null>(null)
@@ -321,6 +321,21 @@ export function PreviewPane({
     setSummaryCollapsed(false)
     setSummaryEntry(summaryCacheKey ? readSummaryCache(summaryCacheKey) : null)
   }, [summaryCacheKey, requestKey])
+
+  React.useEffect(() => {
+    setAskOpen(false)
+  }, [requestId, requestKey])
+
+  React.useEffect(() => {
+    if (!askOpen) return
+    const node = askPanelRef.current
+    if (!node) return
+    const frame = window.requestAnimationFrame(() => {
+      node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      node.querySelector('textarea')?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [askOpen])
 
   const handleRoleChange = React.useCallback((next: RoleFilter) => {
     setRoleFilter(next)
@@ -571,7 +586,8 @@ export function PreviewPane({
 
   return (
     <div className='min-w-0'>
-      <div className='sticky -top-4 z-10 -mx-5 mb-3 border-b border-hairline bg-surface/92 px-5 py-2.5 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
+      {/* DialogBody 顶部自带 18px 内边距，抵消后筛选栏上下留白一致 */}
+      <div className='sticky -top-4 z-10 -mx-5 -mt-[18px] mb-2 border-b border-hairline bg-surface/92 px-5 pt-3 pb-1 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
         <div className='flex flex-wrap items-center justify-between gap-2.5'>
           {hasStructured ? (
             <SegmentedControl
@@ -609,17 +625,21 @@ export function PreviewPane({
                   variant='ghost'
                   size='xs'
                   className='rounded-full px-3'
-                  onClick={() => askRef.current?.focus()}
+                  onClick={() => {
+                    setAskOpen(prev => !prev)
+                    setSummaryCollapsed(false)
+                  }}
                 >
-                  {t('继续问')}
+                  {askOpen ? t('收起继续问') : t('继续问')}
                 </Button>
               ) : null}
             </div>
           ) : null}
         </div>
+      </div>
 
-        {(summaryLoading || summaryError || summaryEntry) ? (
-          <div className='mt-2.5 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2/80 px-3.5 py-2.5 text-xs shadow-xs'>
+      {(summaryLoading || summaryError || summaryEntry || askOpen) ? (
+          <div className='mb-3 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2/80 px-3.5 py-2.5 text-xs shadow-xs'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex items-center gap-2 font-medium text-foreground'>
                 <span>{t('✨ AI 对话总结')}</span>
@@ -656,13 +676,23 @@ export function PreviewPane({
             ) : null}
 
             {summaryEntry?.summary && !summaryCollapsed ? (
-              <div className='mt-2 max-h-[34vh] overflow-y-auto pr-1 whitespace-pre-wrap leading-relaxed text-foreground/95'>
+              <div className='mt-2 pr-1 whitespace-pre-wrap leading-relaxed text-foreground/95'>
                 {summaryEntry.summary}
+              </div>
+            ) : null}
+
+            {askOpen && requestId && onAsk ? (
+              <div ref={askPanelRef}>
+                <RequestAskPanel
+                  requestId={requestId}
+                  rowId={rowId}
+                  requestKey={requestKey}
+                  onAsk={onAsk}
+                />
               </div>
             ) : null}
           </div>
         ) : null}
-      </div>
 
       {body?.liveLocal === true ? (
         <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[11.5px] text-subtle'>
@@ -709,16 +739,6 @@ export function PreviewPane({
       ) : (
         <HtmlContent html={legacyHtml} />
       )}
-
-      {requestId && onAsk ? (
-        <RequestAskPanel
-          ref={askRef}
-          requestId={requestId}
-          rowId={rowId}
-          requestKey={requestKey}
-          onAsk={onAsk}
-        />
-      ) : null}
     </div>
   )
 }

@@ -410,7 +410,7 @@ export const AssistantEmpty = React.memo(function AssistantEmpty({
   onSend: (text: string) => void
 }) {
   const quickPrompts = React.useMemo(() => [
-    { label: t('排查重复模型'), prompt: t('看看哪些模型在多家重复了') },
+    { label: t('最近请求复盘'), prompt: t('查一下最近 10 条请求日志正文在聊什么，详细点。逐条读有正文的请求，说明用户目标、关键动作、结果或错误；没有正文的标注「无原文」，不要猜；最后按主题归类，并指出最值得关注的 3 条。') },
     { label: t('测试最快线路'), prompt: t('测一下当前最快的模型通不通') },
     { label: t('查 CodeArts 余额'), prompt: t('CodeArts 的账号余额还剩多少？') },
     { label: t('批量加前缀'), prompt: t('把重复的模型加上家名前缀区分开') },

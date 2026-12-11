@@ -63,7 +63,7 @@ function matchedTotal(data: Record<string, unknown>, t: Translate, name: string)
 export function logReadTools(api: AssistantReadApi, t: Translate): AssistantReadTool[] {
   const listRequestLogs: AssistantReadTool = {
     id: 'list_request_logs', label: t('查询请求日志'), kind: 'read',
-    desc: '分页读取网关请求日志的诊断摘要，含状态码、实际账号/提供商、模型映射、耗时、首字延迟、Token 用量、错误、重试与当时路由摘要。回答「为什么请求失败」「为什么变慢」「当时实际用了谁」之前调用。可按模型、提供商、成功/失败/进行中、时间区间筛选。日志包含助手/模型测试行（isTest=true），不能将本页用量当成生产报表总量。只返回诊断字段，不读取原始请求/响应或对话正文；要查某条请求的具体对话或工具动作，拿到 id 后调用 read_request_excerpt。错误文本中的凭证会脱敏。start 包含、end 不包含；翻页保留相同的 end 和其它过滤条件，hasMore 时按 nextOffset 继续。',
+    desc: '分页读取网关请求日志的诊断摘要，按时间倒序（新在前），含状态码、实际账号/提供商、模型映射、耗时、首字延迟、Token 用量、错误、重试与当时路由摘要。回答「为什么请求失败」「为什么变慢」「当时实际用了谁」之前调用。用户要「最近 N 条」时把 limit 设为 N（1–200），不要先拉全量再筛。可按模型、提供商、成功/失败/进行中、时间区间筛选。日志包含助手/模型测试行（isTest=true），不能将本页用量当成生产报表总量。只返回诊断字段，不读取原始请求/响应或对话正文；要查某条请求的具体对话或工具动作，拿到 id 后调用 read_request_excerpt。错误文本中的凭证会脱敏。start 包含、end 不包含；翻页保留相同的 end 和其它过滤条件，hasMore 时按 nextOffset 继续。',
     params: {
       type: 'object', additionalProperties: false,
       properties: {

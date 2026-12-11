@@ -8,6 +8,7 @@
 
 import { t } from '../i18n'
 import { callJson } from './assistant-api'
+import { safeText } from '../../../ui-shared/assistant-read-data'
 import type { AssistantTool, ToolPlan, ToolResult } from './assistant-tools'
 
 type GatewayDeps = {
@@ -36,6 +37,41 @@ function truncateJson(data: unknown, maxChars = 14000): string {
   if (raw.length <= maxChars) return raw
   return `${raw.slice(0, maxChars)}…(truncated, total=${raw.length})`
 }
+
+/** 小并发映射：网络请求别一次把 10 条正文全打出去，也别串行等到超时。 */
+async function mapLimit<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const output = new Array<R>(items.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (true) {
+      const index = next++
+      if (index >= items.length) return
+      output[index] = await worker(items[index], index)
+    }
+  })
+  await Promise.all(runners)
+  return output
+}
+
+type RecentRequestRow = {
+  id: string
+  ts?: number
+  model?: string
+  providerLabel?: string
+  status?: string
+  error?: unknown
+  durationMs?: number
+}
+
+type RecentRequestSummary = RecentRequestRow & {
+  rawAvailable: boolean
+  evidence?: string
+  citations?: unknown[]
+  missingReason?: string
+}
+
+const RECENT_REQUESTS_CACHE_MS = 5 * 60 * 1000
+const recentRequestsCache = new Map<string, { at: number; payload: unknown; summary: string }>()
 
 function planJsonNote(payload: unknown): string | undefined {
   if (!payload || typeof payload !== 'object') return undefined
@@ -732,6 +768,99 @@ export function createGatewayTools(deps: GatewayDeps): {
     },
   }
 
+  const summarizeRecentRequests: AssistantTool = {
+    id: 'summarize_recent_requests',
+    label: t('复盘最近请求正文'),
+    kind: 'read',
+    desc: '一次读取最近 N 条请求日志的正文片段，按请求返回用户目标、关键动作、工具调用、结果或错误，并标注是否有原文。用户问「最近 10 条请求在聊什么 / 最近请求复盘」时优先用本工具，不要逐条调用 read_request_excerpt；默认 10 条，最多 20 条，单条正文只取相关片段，不返回完整报文。',
+    params: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: '要复盘的最近请求条数，默认 10。' },
+        detail: { type: 'string', enum: ['brief', 'detailed'], description: 'brief 更短；detailed 保留更多动作与结果细节，默认 detailed。' },
+      },
+    },
+    async run(args, context): Promise<ToolResult> {
+      const requested = typeof args.limit === 'number' && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(20, Math.trunc(args.limit)))
+        : 10
+      const detail = strArg(args.detail) === 'brief' ? 'brief' : 'detailed'
+      const list = await callJson<{ entries?: unknown }>(
+        'GET',
+        `/api/stats/requests?offset=0&limit=${requested}&view=list`,
+        undefined,
+        context?.signal,
+      )
+      const rawEntries = Array.isArray(list?.entries) ? list.entries : []
+      const entries: RecentRequestRow[] = rawEntries.flatMap(item => {
+        const row = asObj(item)
+        const id = strArg(row.id)
+        if (!id) return []
+        return [{
+          id,
+          ts: typeof row.ts === 'number' ? row.ts : undefined,
+          model: strArg(row.model) || undefined,
+          providerLabel: strArg(row.providerLabel) || undefined,
+          status: strArg(row.status) || undefined,
+          error: row.error,
+          durationMs: typeof row.durationMs === 'number' ? row.durationMs : undefined,
+        }]
+      })
+      if (entries.length === 0) {
+        return { text: JSON.stringify({ requested, analyzed: 0, requests: [], note: '没有可复盘的请求记录。' }), summary: t('没有可复盘的请求') }
+      }
+
+      const cacheKey = `${detail}:${entries.map(row => row.id).join('|')}`
+      const cached = recentRequestsCache.get(cacheKey)
+      if (cached && Date.now() - cached.at < RECENT_REQUESTS_CACHE_MS) {
+        return { text: truncateJson(cached.payload, 24000), summary: cached.summary }
+      }
+
+      const question = detail === 'brief'
+        ? '提取这条请求的用户目标、关键动作和最终结果或错误。'
+        : '逐条提取这条请求在聊什么：用户目标、关键动作或工具调用、最终结果或错误。只保留能说明这些的事实，不要泛泛概括。'
+      const rows = await mapLimit(entries, 3, async (row): Promise<RecentRequestSummary> => {
+        try {
+          const data = await callJson<{ evidence?: unknown; citations?: unknown }>(
+            'POST',
+            '/api/stats/requests/excerpt',
+            { id: row.id, question },
+            context?.signal,
+          )
+          const evidence = safeText(data?.evidence, detail === 'brief' ? 700 : 1500)
+          if (!evidence.trim()) {
+            return { ...row, rawAvailable: false, missingReason: t('没有可用正文') }
+          }
+          return {
+            ...row,
+            rawAvailable: true,
+            evidence,
+            citations: Array.isArray(data?.citations) ? data.citations.slice(0, 6) : [],
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          return { ...row, rawAvailable: false, missingReason: safeText(message, 180) || t('没有可用正文') }
+        }
+      })
+
+      const analyzed = rows.filter(row => row.rawAvailable).length
+      const payload = {
+        generatedAt: Date.now(),
+        requested,
+        analyzed,
+        requests: rows,
+        note: '正文来自请求日志保留的原始报文；没有正文的请求只保留元数据，不要猜测内容。',
+      }
+      const summary = t('已复盘 {analyzed}/{requested} 条最近请求', { analyzed, requested })
+      recentRequestsCache.set(cacheKey, { at: Date.now(), payload, summary })
+      if (recentRequestsCache.size > 30) {
+        const oldest = recentRequestsCache.keys().next().value
+        if (oldest) recentRequestsCache.delete(oldest)
+      }
+      return { text: truncateJson(payload, 24000), summary }
+    },
+  }
+
   const readTools: AssistantTool[] = [
     getSystemOverview,
     getGatewaySettings,
@@ -740,6 +869,7 @@ export function createGatewayTools(deps: GatewayDeps): {
     getCheckinAndTasks,
     listGatewayResources,
     readRequestExcerpt,
+    summarizeRecentRequests,
   ]
 
   const writeTools: AssistantTool[] = [
@@ -759,6 +889,7 @@ export function createGatewayTools(deps: GatewayDeps): {
     { id: 'get_checkin_and_tasks', label: t('读取签到中心与定时任务'), desc: t('查询签到状态、自动签到配置与后台定时任务列表。') },
     { id: 'list_gateway_resources', label: t('读取 Key / 提供商 / 工具与 Agent'), desc: t('查询子 API Key、自定义提供商、MCP/Skill 服务与本机客户端接管。') },
     { id: 'read_request_excerpt', label: t('读取请求对话片段'), desc: t('按请求 id 读取与问题相关的对话、工具调用和结果片段，用于回答具体动作。') },
+    { id: 'summarize_recent_requests', label: t('复盘最近请求正文'), desc: t('一次读取最近 N 条请求正文的相关片段，按请求返回目标、动作、结果或错误；默认 10 条，最多 20 条。') },
     { id: 'update_gateway_settings', label: t('修改网关转发与安全设置'), desc: t('修改基础配置、重试、超时、CORS、脱敏、调试、保留期与安全/隧道配置。') },
     { id: 'manage_routing', label: t('管理路由策略与粘性会话'), desc: t('修改全局路由策略、分组、错误熔断、清理粘性会话或特殊路由。') },
     { id: 'manage_accounts_advanced', label: t('账号高级操作'), desc: t('刷新凭证、修改备注/代理/配置、清除限流冷却、批量操作或删除账号。'), tag: 'danger' },

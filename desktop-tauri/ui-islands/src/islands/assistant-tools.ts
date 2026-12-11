@@ -43,6 +43,7 @@ import {
 } from '../../../ui-shared/assistant-read-models'
 import { CAPABILITY_KEYS } from '../../../ui-shared/model-capability'
 import { createGatewayTools } from './assistant-gateway-tools'
+import { createGatewayOperationTools } from './assistant-gateway-operations'
 
 export type { ModelOption } from './assistant-models'
 
@@ -130,6 +131,10 @@ function list(value: unknown): Array<Record<string, unknown>> {
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.replace(/^Error:\s*/, '')
+}
+function compactJson(data: unknown, maxChars = 24000): string {
+  const raw = JSON.stringify(data)
+  return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars)}…(truncated, total=${raw.length})`
 }
 
 /* ─── 数据形状（只声明用到的字段）── */
@@ -294,6 +299,119 @@ async function readModels(): Promise<AssistantModelView> {
 /* ─── 模型工具与余额查询 ───────────────────────────────────── */
 
 const listModels: AssistantTool = createModelListTool(readModels, t)
+
+type DuplicateOccurrence = {
+  provider: string
+  providerLabel: string
+  id: string
+  name: string
+  enabled?: boolean
+  aliases: string[]
+}
+
+function duplicateOccurrence(row: ModelRow): DuplicateOccurrence {
+  return {
+    provider: str(row.provider),
+    providerLabel: str(row.providerLabel) || str(row.provider),
+    id: str(row.id),
+    name: str(row.name) || str(row.id),
+    enabled: typeof row.enabled === 'boolean' ? row.enabled : undefined,
+    aliases: Array.isArray(row.aliases) ? row.aliases.map(str).filter(Boolean) : [],
+  }
+}
+
+const auditModelDuplicates: AssistantTool = {
+  id: 'audit_model_duplicates',
+  label: t('重复模型审计'),
+  kind: 'read',
+  desc: '只读审计模型重复：区分「同一提供商内完全重复」（异常，建议去重）、「跨提供商同名」（通常用于主备/容灾，不自动删）和「映射别名冲突」。输出可复现的分组、出现位置、启用状态与建议动作，不改任何配置。回答「哪些模型重复了 / 排查重复模型」时优先用本工具，不要只靠肉眼扫模型列表。',
+  params: { type: 'object', properties: {} },
+  async run(_args, context): Promise<ToolResult> {
+    checkToolSignal(context)
+    const view = await readModels()
+    const groups = new Map<string, { model: string; rows: DuplicateOccurrence[] }>()
+    for (const row of view.models) {
+      const occurrence = duplicateOccurrence(row)
+      const key = occurrence.id.trim().toLowerCase()
+      if (!key) continue
+      const group = groups.get(key) || { model: occurrence.id, rows: [] }
+      group.rows.push(occurrence)
+      groups.set(key, group)
+    }
+
+    const sameProvider: Array<{ model: string; rows: DuplicateOccurrence[]; recommendation: string }> = []
+    const crossProvider: Array<{ model: string; providers: string[]; rows: DuplicateOccurrence[]; recommendation: string }> = []
+    for (const group of groups.values()) {
+      if (group.rows.length < 2) continue
+      const byProvider = new Map<string, DuplicateOccurrence[]>()
+      for (const row of group.rows) {
+        const key = row.provider.toLowerCase()
+        byProvider.set(key, [...(byProvider.get(key) || []), row])
+      }
+      for (const rows of byProvider.values()) {
+        if (rows.length > 1) {
+          sameProvider.push({
+            model: group.model,
+            rows,
+            recommendation: t('同一提供商内重复，保留一条并修正映射；本工具只报告，不自动删除。'),
+          })
+        }
+      }
+      const providers = [...new Set(group.rows.map(row => row.provider).filter(Boolean))]
+      if (providers.length > 1) {
+        crossProvider.push({
+          model: group.model,
+          providers,
+          rows: group.rows,
+          recommendation: t('跨提供商同名，通常用于主备或容灾；不要自动删除，确需区分时再批量加提供商前缀。'),
+        })
+      }
+    }
+
+    const aliases = new Map<string, Array<{ alias: string; target: string; provider: string; providerLabel: string; enabled?: boolean }>>()
+    for (const row of view.mappings) {
+      const alias = str(row.alias).trim()
+      if (!alias) continue
+      const key = alias.toLowerCase()
+      const item = {
+        alias,
+        target: str(row.target),
+        provider: str(row.provider),
+        providerLabel: str(row.providerLabel) || str(row.provider),
+        enabled: typeof row.enabled === 'boolean' ? row.enabled : undefined,
+      }
+      aliases.set(key, [...(aliases.get(key) || []), item])
+    }
+    const aliasCollisions = [...aliases.values()]
+      .filter(rows => rows.length > 1)
+      .map(rows => ({
+        alias: rows[0].alias,
+        rows,
+        recommendation: t('同一映射名出现多次，确认目标与启用状态；同名映射会影响下游选择。'),
+      }))
+
+    const payload = {
+      totalModels: view.models.length,
+      totalMappings: view.mappings.length,
+      summary: {
+        sameProviderDuplicates: sameProvider.length,
+        crossProviderSameName: crossProvider.length,
+        aliasCollisions: aliasCollisions.length,
+      },
+      sameProviderDuplicates: sameProvider,
+      crossProviderSameName: crossProvider,
+      aliasCollisions,
+      note: t('跨提供商同名不等于故障，可能是正常的主备/容灾；同一提供商内重复才是异常。本工具只读，不修改任何配置。'),
+    }
+    const findings = sameProvider.length + crossProvider.length + aliasCollisions.length
+    return {
+      text: compactJson(payload),
+      summary: findings
+        ? t('发现 {n} 组重复', { n: findings })
+        : t('没有发现重复模型'),
+    }
+  },
+}
 
 const listAccountBalance: AssistantTool = createBalanceTool({
   accounts: async () => {
@@ -639,14 +757,17 @@ const importAccount = createAccountImportTool({
 }, t)
 const ACCOUNT_IMPORT_META = accountImportMeta(t)
 const gatewayTools = createGatewayTools({ refresh: refreshApp })
+const gatewayOperationTools = createGatewayOperationTools()
 
 /** 全部工具（顺序 = 设置页清单顺序：只读在前，改动在后，高危最后） */
 export const ASSISTANT_TOOLS: AssistantTool[] = [
   ...ASSISTANT_READ_TOOLS,
   readAttachment,
   listModels,
+  auditModelDuplicates,
   listAccountBalance,
   ...gatewayTools.readTools,
+  ...gatewayOperationTools.readTools,
   setModelEnabled,
   setModelMapping,
   setModelCapability,
@@ -655,6 +776,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
   ...ASSISTANT_ACCOUNT_TOOLS,
   importAccount,
   ...gatewayTools.writeTools,
+  ...gatewayOperationTools.writeTools,
 ]
 
 export function toolById(id: string): AssistantTool | undefined {
@@ -676,6 +798,7 @@ export const TOOL_META: Array<{ id: string; label: string; desc: string; tag?: '
   ...ASSISTANT_READ_META,
   ...ASSISTANT_IMAGE_META,
   { id: 'list_models', label: t('获取模型列表'), desc: t('按提供商名称查询模型、能力、来源与映射，支持自定义提供商。') },
+  { id: 'audit_model_duplicates', label: t('重复模型审计'), desc: t('只读检查同一提供商内重复、跨提供商同名与映射别名冲突，给出建议但不自动修改。') },
   { id: 'list_account_balance', label: t('查询账号余额'), desc: t('读各账号的额度 / 剩余用量。') },
   { id: 'set_model_enabled', label: t('启用 / 禁用模型'), desc: t('开关模型的对外可用性，不改其它属性。') },
   { id: 'set_model_mapping', label: t('设置模型映射 ID'), desc: t('新增 / 删除 / 启停映射名，支持批量加前缀、关闭默认映射与同名合并到多家。') },
@@ -686,6 +809,7 @@ export const TOOL_META: Array<{ id: string; label: string; desc: string; tag?: '
   { id: 'set_account_enabled', label: t('启用 / 禁用账号'), desc: t('禁用会把账号移出转发队列，线路可能因此断供。'), tag: 'danger' },
   ...ACCOUNT_IMPORT_META,
   ...gatewayTools.meta,
+  ...gatewayOperationTools.meta,
 ]
 
 export { errorText }
