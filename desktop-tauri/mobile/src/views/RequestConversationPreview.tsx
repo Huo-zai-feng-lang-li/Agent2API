@@ -401,10 +401,91 @@ export function RequestConversationPreview({
         </div>
       ) : null}
 
+
+      {rawLoading ? (
+        <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', padding: '6px 0' }}>
+          正在读取对话内容…
+        </div>
+      ) : rawError ? (
+        <div style={{ fontSize: 12.5, color: 'var(--fc-text-tertiary)', padding: '4px 0' }}>
+          {rawError}
+        </div>
+      ) : turns.length === 0 ? (
+        <div style={{ fontSize: 12.5, color: 'var(--fc-text-tertiary)', padding: '4px 0' }}>
+          暂无可解析的对话内容
+        </div>
+      ) : (
+        <>
+          <ConnectedButtonGroup options={FILTER_OPTIONS} value={roleFilter} onChange={setRoleFilter} />
+          {visibleTurns.length === 0 ? (
+            <div style={{ fontSize: 12.5, color: 'var(--fc-text-tertiary)', padding: '6px 0' }}>
+              当前筛选条件下没有内容
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {visibleTurns.map(turn => {
+                const isExpanded = Boolean(expandedIds[turn.id])
+                const clipped = clipDisplay(turn.text, isExpanded)
+                const tone = turn.role === 'user' ? 'primary' : turn.role === 'assistant' ? 'success' : 'neutral'
+                return (
+                  <div
+                    key={turn.id}
+                    className='fc-inner-block'
+                    style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <TonalChip tone={tone}>{turn.label}</TonalChip>
+                      {clipped.truncated ? (
+                        <button
+                          type='button'
+                          style={{
+                            fontSize: 11.5,
+                            color: 'var(--fc-primary-text)',
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                          }}
+                          onClick={() =>
+                            setExpandedIds(prev => ({ ...prev, [turn.id]: !prev[turn.id] }))
+                          }
+                        >
+                          {isExpanded ? '收起' : '展开全文'}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                        color: 'var(--fc-text)',
+                      }}
+                    >
+                      {clipped.text}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
       {!rawLoading && !rawError && turns.length > 0 ? (
         <div
-          className='fc-inner-block'
-          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+          className='fc-ask-dock'
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            position: 'sticky',
+            bottom: 0,
+            zIndex: 20,
+            background: 'var(--fc-bg)',
+            borderTop: '1px solid var(--fc-divider)',
+            paddingTop: 8,
+            paddingBottom: 'calc(8px + env(safe-area-inset-bottom))',
+          }}
         >
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ minWidth: 0 }}>
@@ -515,76 +596,6 @@ export function RequestConversationPreview({
           ) : null}
         </div>
       ) : null}
-
-      {rawLoading ? (
-        <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', padding: '6px 0' }}>
-          正在读取对话内容…
-        </div>
-      ) : rawError ? (
-        <div style={{ fontSize: 12.5, color: 'var(--fc-text-tertiary)', padding: '4px 0' }}>
-          {rawError}
-        </div>
-      ) : turns.length === 0 ? (
-        <div style={{ fontSize: 12.5, color: 'var(--fc-text-tertiary)', padding: '4px 0' }}>
-          暂无可解析的对话内容
-        </div>
-      ) : (
-        <>
-          <ConnectedButtonGroup options={FILTER_OPTIONS} value={roleFilter} onChange={setRoleFilter} />
-          {visibleTurns.length === 0 ? (
-            <div style={{ fontSize: 12.5, color: 'var(--fc-text-tertiary)', padding: '6px 0' }}>
-              当前筛选条件下没有内容
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {visibleTurns.map(turn => {
-                const isExpanded = Boolean(expandedIds[turn.id])
-                const clipped = clipDisplay(turn.text, isExpanded)
-                const tone = turn.role === 'user' ? 'primary' : turn.role === 'assistant' ? 'success' : 'neutral'
-                return (
-                  <div
-                    key={turn.id}
-                    className='fc-inner-block'
-                    style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <TonalChip tone={tone}>{turn.label}</TonalChip>
-                      {clipped.truncated ? (
-                        <button
-                          type='button'
-                          style={{
-                            fontSize: 11.5,
-                            color: 'var(--fc-primary-text)',
-                            background: 'transparent',
-                            border: 'none',
-                            padding: 0,
-                          }}
-                          onClick={() =>
-                            setExpandedIds(prev => ({ ...prev, [turn.id]: !prev[turn.id] }))
-                          }
-                        >
-                          {isExpanded ? '收起' : '展开全文'}
-                        </button>
-                      ) : null}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        lineHeight: 1.5,
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-word',
-                        color: 'var(--fc-text)',
-                      }}
-                    >
-                      {clipped.text}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </>
-      )}
     </div>
   )
 }

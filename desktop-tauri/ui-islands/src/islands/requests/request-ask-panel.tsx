@@ -190,7 +190,7 @@ export const RequestAskPanel = React.forwardRef<RequestAskPanelHandle, {
   return (
     <div
       ref={rootRef}
-      className='mt-3 rounded-lg border border-border bg-surface-2/60 px-3 py-2.5'
+      className='sticky bottom-0 z-20 -mx-5 mt-3 border-t border-hairline bg-surface/95 px-5 py-2.5 backdrop-blur-md shadow-[0_-6px_20px_-12px_rgba(0,0,0,0.55)]'
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>

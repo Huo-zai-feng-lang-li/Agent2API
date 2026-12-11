@@ -12,6 +12,7 @@
 //!    两条路都取不到时返回 404，由界面解释原因。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
     body::Bytes,
@@ -32,6 +33,9 @@ use crate::server::{
 use super::stats_transcript::{Focus, Transcript};
 
 const SUMMARY_MAX_TOKENS: u32 = 1_200;
+/// 解读请求的总时限。低思考等级下正常 10–30 秒完成；超过这个时间还没回，
+/// 继续等只会让界面一直转圈，直接给可重试的错误。
+const COMPLETE_TIMEOUT: Duration = Duration::from_secs(60);
 
 const SUMMARIZE_PROMPT_ALL: &str = "\
 你是 API 请求日志的对话分析助手。请阅读给出的对话与工具调用记录，输出结构化中文总结。
@@ -197,9 +201,9 @@ pub(crate) async fn load_raw_value(
 
 /// 解析这次解读用哪个模型。
 ///
-/// 顺序刻意改成「主对话模型优先于标题模型」：标题模型通常是为省 token 选的
-/// 小模型，拿它做总结会漏动作、漏参数，正是「总结不到位」的主因之一。只有
-/// 用户没配主模型时才退回标题模型。
+/// 优先级刻意改成「这条请求自己的模型优先」：总结和继续问是在解读同一条请求，
+/// 用请求当时的模型，术语、工具调用和上下文才连贯；只有旧日志没记模型时，
+/// 才退回显式参数、助手默认模型或标题模型。
 pub(crate) async fn resolve_model_name(
     state: &ServerState,
     id: &str,
@@ -207,65 +211,51 @@ pub(crate) async fn resolve_model_name(
     requested_model: &str,
 ) -> Result<String, errors::GatewayError> {
     let assistant_cfg = config::assistant_config();
-    let fallback_req_model = if requested_model.is_empty()
-        && assistant_cfg
-            .model
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        && assistant_cfg
-            .title_model
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-    {
-        let stats_clone = state.request_stats();
-        let id_owned = id.to_string();
-        tokio::task::spawn_blocking(move || {
-            stats_clone.request_detail(row_id, Some(&id_owned), None)
-        })
-        .await
-        .ok()
-        .flatten()
-        .and_then(|detail| {
-            detail
-                .get("clientModel")
-                .or_else(|| detail.get("model"))
-                .or_else(|| detail.get("upstreamModel"))
-                .and_then(Value::as_str)
-                .map(|value| value.trim().to_string())
-        })
-        .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let stats_clone = state.request_stats();
+    let id_owned = id.to_string();
+    let request_model = tokio::task::spawn_blocking(move || {
+        stats_clone.request_detail(row_id, Some(&id_owned), None)
+    })
+    .await
+    .ok()
+    .flatten()
+    .and_then(|detail| {
+        // `model` 是这条请求的解析名（可继续走网关路由）；clientModel 是客户端
+        // 原始输入，upstreamModel 是上游真名，后两者只在旧日志缺 `model` 时兜底。
+        detail
+            .get("model")
+            .or_else(|| detail.get("clientModel"))
+            .or_else(|| detail.get("upstreamModel"))
+            .and_then(Value::as_str)
+            .map(|value| value.trim().to_string())
+    })
+    .unwrap_or_default();
 
-    let candidates = [
-        requested_model.to_string(),
-        assistant_cfg
-            .model
-            .clone()
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
-        assistant_cfg
-            .title_model
-            .clone()
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
-        fallback_req_model,
-    ];
-    candidates
+    pick_model_name(
+        &request_model,
+        requested_model,
+        assistant_cfg.model.as_deref().unwrap_or(""),
+        assistant_cfg.title_model.as_deref().unwrap_or(""),
+    )
+    .ok_or_else(|| {
+        errors::GatewayError::bad_request(
+            "这条请求没有记录模型名，请先在「AI 助手」设置默认模型或标题总结模型",
+        )
+    })
+}
+
+/// 纯函数：按优先级挑第一个非空模型名。抽出来是为了把「请求模型优先」钉进测试。
+fn pick_model_name(
+    request_model: &str,
+    requested_model: &str,
+    assistant_model: &str,
+    title_model: &str,
+) -> Option<String> {
+    [request_model, requested_model, assistant_model, title_model]
         .into_iter()
+        .map(str::trim)
         .find(|value| !value.is_empty())
-        .ok_or_else(|| {
-            errors::GatewayError::bad_request(
-                "还没有可用的解读模型，请先在「AI 助手」设置默认模型或标题总结模型",
-            )
-        })
+        .map(str::to_string)
 }
 
 /// 调一次非流式补全，返回（文本, 实际模型）。
@@ -286,14 +276,17 @@ pub(crate) async fn complete_json(
         "model": model,
         "stream": false,
         "max_tokens": max_tokens,
+        // 总结/追问只需要整理已给出的记录，不需要长思考；低档位能明显缩短等待，
+        // 也避免推理把 max_tokens 吃光后返回空正文。
+        "reasoning_effort": "low",
         "messages": all_messages,
     });
 
     let resolved_model = super::request_prepare::resolve_model(state, &mut body, None).await?;
     let telemetry = Arc::new(RequestTelemetry::new());
-    let outcome = state
-        .upstream()
-        .forward_assistant(ForwardRequest {
+    let outcome = tokio::time::timeout(
+        COMPLETE_TIMEOUT,
+        state.upstream().forward_assistant(ForwardRequest {
             body,
             stream: false,
             dedupe_key: String::new(),
@@ -303,8 +296,15 @@ pub(crate) async fn complete_json(
             pinned_account: None,
             ignore_model_gate: false,
             proxy_override: None,
-        })
-        .await?;
+        }),
+    )
+    .await
+    .map_err(|_| {
+        errors::GatewayError::with_status(
+            504,
+            "AI 解读超时；这条请求较长或模型较慢，可以稍后重试",
+        )
+    })??;
 
     let response_json = match outcome {
         ForwardOutcome::Completion { body } => body,
@@ -357,6 +357,22 @@ fn extract_completion_text(body: &Value) -> String {
     if let Some(text) = body.get("output_text").and_then(Value::as_str) {
         return text.trim().to_string();
     }
+    // Responses 风格：正文在 output[].content[].text，不在 choices 里。
+    // 不兜这一层时，同一份总结会表现成“模型没有返回有效的解读内容”。
+    if let Some(output) = body.get("output").and_then(Value::as_array) {
+        let joined: Vec<&str> = output
+            .iter()
+            .filter_map(|item| item.get("content").and_then(Value::as_array))
+            .flatten()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect();
+        if !joined.is_empty() {
+            return joined.join("\n").trim().to_string();
+        }
+    }
+    if let Some(text) = body.pointer("/choices/0/text").and_then(Value::as_str) {
+        return text.trim().to_string();
+    }
     String::new()
 }
 
@@ -374,5 +390,41 @@ mod tests {
     fn completion_text_handles_anthropic_blocks() {
         let body = json!({ "content": [{ "type": "text", "text": "第一段" }, { "type": "text", "text": "第二段" }] });
         assert_eq!(extract_completion_text(&body), "第一段\n第二段");
+    }
+
+    #[test]
+    fn completion_text_handles_responses_output() {
+        let body = json!({
+            "output": [
+                { "type": "reasoning", "summary": [] },
+                { "type": "message", "content": [{ "type": "output_text", "text": "总结正文" }] }
+            ]
+        });
+        assert_eq!(extract_completion_text(&body), "总结正文");
+    }
+
+    #[test]
+    fn request_model_wins_over_assistant_and_title_models() {
+        assert_eq!(
+            pick_model_name("gpt-5.2", "explicit", "assistant-model", "title-model").as_deref(),
+            Some("gpt-5.2")
+        );
+    }
+
+    #[test]
+    fn model_pick_falls_back_when_request_model_is_empty() {
+        assert_eq!(
+            pick_model_name("", "explicit", "assistant-model", "title-model").as_deref(),
+            Some("explicit")
+        );
+        assert_eq!(
+            pick_model_name("  ", "", "assistant-model", "title-model").as_deref(),
+            Some("assistant-model")
+        );
+        assert_eq!(
+            pick_model_name("", "", "", " title-model ").as_deref(),
+            Some("title-model")
+        );
+        assert_eq!(pick_model_name("", "", "", ""), None);
     }
 }

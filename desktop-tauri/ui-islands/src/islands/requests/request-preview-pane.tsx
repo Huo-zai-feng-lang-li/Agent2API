@@ -23,7 +23,7 @@ const LOAD_MORE_STEP = 20
 const TOP_SCROLL_THRESHOLD_PX = 140
 const MAX_FULL_HTML_CHARS = 96000
 const ROLE_FILTER_STORAGE_KEY = 'wb.requestPreviewRoleFilter'
-const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v2'
+const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v3'
 const SUMMARY_CACHE_LIMIT = 40
 
 type RoleFilter = 'all' | 'user' | 'assistant'
@@ -664,16 +664,6 @@ export function PreviewPane({
         ) : null}
       </div>
 
-      {requestId && onAsk ? (
-        <RequestAskPanel
-          ref={askRef}
-          requestId={requestId}
-          rowId={rowId}
-          requestKey={requestKey}
-          onAsk={onAsk}
-        />
-      ) : null}
-
       {body?.liveLocal === true ? (
         <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[11.5px] text-subtle'>
           <span>{t('实时读取自本机对话文件（不存入数据库）')}</span>
@@ -719,6 +709,16 @@ export function PreviewPane({
       ) : (
         <HtmlContent html={legacyHtml} />
       )}
+
+      {requestId && onAsk ? (
+        <RequestAskPanel
+          ref={askRef}
+          requestId={requestId}
+          rowId={rowId}
+          requestKey={requestKey}
+          onAsk={onAsk}
+        />
+      ) : null}
     </div>
   )
 }
