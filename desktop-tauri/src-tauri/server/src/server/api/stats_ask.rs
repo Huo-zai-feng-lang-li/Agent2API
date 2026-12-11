@@ -30,7 +30,7 @@ const MAX_QUESTION_CHARS: usize = 2_000;
 const MAX_HISTORY_MESSAGES: usize = 6;
 const MAX_HISTORY_CHARS: usize = 800;
 const MAX_RAW_BYTES: usize = 12 * 1024 * 1024;
-const ASK_MAX_TOKENS: u32 = 900;
+const ASK_MAX_TOKENS: u32 = 1_800;
 
 const ASK_PROMPT: &str = "\
 你是请求日志解读助手。用户正在看一条 API 请求日志，下面给出从这条日志中检索到的真实记录，每条以 [#编号] 开头。
