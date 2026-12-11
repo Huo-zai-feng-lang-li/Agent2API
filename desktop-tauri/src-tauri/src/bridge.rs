@@ -1055,6 +1055,9 @@ const BRIDGE_JS: &str = r#"
       id && typeof id === 'object' ? id : { id, rowId }
     )),
     summarizeStatsRequest: (payload) => call('POST', '/api/stats/requests/summarize', payload),
+    // 就单条请求继续追问 `{id,rowId,question,history,model}`：
+    // 返回 {answer,citations,model,resolvedModel}，引用由服务端按原文编号生成
+    askStatsRequest: (payload) => call('POST', '/api/stats/requests/ask', payload),
     // 手动终止一条**在途**请求（详情弹窗的「终止请求」按钮）：
     // 受理 `{success:true,terminated:true}`；不在进行中给 404（已结束 /
     // 上次启动遗留的进行中行），前端据此提示刷新列表

@@ -11,13 +11,19 @@ import {
   utf8ByteLength,
 } from './request-detail-guard'
 import { RequestEmpty, type RawState } from '../request-raw-panes'
+import {
+  RequestAskPanel,
+  type AskAnswer,
+  type AskPayload,
+  type RequestAskPanelHandle,
+} from './request-ask-panel'
 
 const INITIAL_VISIBLE_ITEMS = 12
 const LOAD_MORE_STEP = 20
 const TOP_SCROLL_THRESHOLD_PX = 140
 const MAX_FULL_HTML_CHARS = 96000
 const ROLE_FILTER_STORAGE_KEY = 'wb.requestPreviewRoleFilter'
-const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v1'
+const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v2'
 const SUMMARY_CACHE_LIMIT = 40
 
 type RoleFilter = 'all' | 'user' | 'assistant'
@@ -272,6 +278,7 @@ export function PreviewPane({
   scrollContainerRef,
   onRetry,
   onSummarize,
+  onAsk,
 }: {
   state: RawState
   localDirect?: boolean
@@ -282,6 +289,7 @@ export function PreviewPane({
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>
   onRetry?: () => void
   onSummarize?: (payload: { id: string; rowId?: number; focus?: RoleFilter }) => Promise<{ summary?: string; model?: string; resolvedModel?: string }>
+  onAsk?: (payload: AskPayload) => Promise<AskAnswer>
 }) {
   const body = typeof state === 'object' && state !== null && 'body' in state ? state.body : null
   const [parsing, setParsing] = React.useState(false)
@@ -295,6 +303,7 @@ export function PreviewPane({
   const [summaryError, setSummaryError] = React.useState('')
   const [summaryCollapsed, setSummaryCollapsed] = React.useState(false)
   const summarySeqRef = React.useRef(0)
+  const askRef = React.useRef<RequestAskPanelHandle>(null)
 
   const anchoredKeyRef = React.useRef('')
   const prependAnchorRef = React.useRef<PrependAnchor | null>(null)
@@ -573,25 +582,38 @@ export function PreviewPane({
             />
           ) : <div />}
 
-          {requestId && onSummarize ? (
+          {requestId && (onSummarize || onAsk) ? (
             <div className='inline-flex items-center gap-1.5'>
-              <Button
-                type='button'
-                variant={summaryEntry ? 'outline' : 'ghost'}
-                size='xs'
-                disabled={summaryLoading}
-                className={summaryEntry
-                  ? 'rounded-full px-3'
-                  : 'rounded-full border border-primary/30 bg-primary/12 px-3 text-primary hover:bg-primary/20 hover:text-primary'}
-                onClick={() => { void runSummarize() }}
-              >
-                {summaryLoading ? (
-                  <>
-                    <Spinner className='mr-1.5 size-3' />
-                    {t('总结中…')}
-                  </>
-                ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
-              </Button>
+              {onSummarize ? (
+                <Button
+                  type='button'
+                  variant={summaryEntry ? 'outline' : 'ghost'}
+                  size='xs'
+                  disabled={summaryLoading}
+                  className={summaryEntry
+                    ? 'rounded-full px-3'
+                    : 'rounded-full border border-primary/30 bg-primary/12 px-3 text-primary hover:bg-primary/20 hover:text-primary'}
+                  onClick={() => { void runSummarize() }}
+                >
+                  {summaryLoading ? (
+                    <>
+                      <Spinner className='mr-1.5 size-3' />
+                      {t('总结中…')}
+                    </>
+                  ) : summaryEntry ? t('重新总结') : t('✨ AI 总结')}
+                </Button>
+              ) : null}
+              {onAsk ? (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='xs'
+                  className='rounded-full px-3'
+                  onClick={() => askRef.current?.focus()}
+                >
+                  {t('继续问')}
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -641,6 +663,16 @@ export function PreviewPane({
           </div>
         ) : null}
       </div>
+
+      {requestId && onAsk ? (
+        <RequestAskPanel
+          ref={askRef}
+          requestId={requestId}
+          rowId={rowId}
+          requestKey={requestKey}
+          onAsk={onAsk}
+        />
+      ) : null}
 
       {body?.liveLocal === true ? (
         <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[11.5px] text-subtle'>

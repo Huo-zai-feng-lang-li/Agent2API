@@ -21,6 +21,7 @@ import {
   type RequestRow,
 } from './requests/request-detail-pane'
 import { DetailErrorBoundary } from './requests/request-detail-guard'
+import type { AskAnswer, AskPayload } from './requests/request-ask-panel'
 
 export { RequestDetailPane, RequestRoutePane }
 
@@ -48,6 +49,7 @@ type SharedWindow = {
     getStatsRequestDetail?: (query: { rowId?: number; id?: string; ts?: number }) => Promise<unknown>
     getStatsRequestRaw(id: string, rowId?: number): Promise<unknown>
     summarizeStatsRequest?: (payload: { id: string; rowId?: number; model?: string; focus?: string }) => Promise<unknown>
+    askStatsRequest?: (payload: AskPayload) => Promise<unknown>
     getDebugTraffic(id: string): Promise<unknown>
     terminateStatsRequest(id: string): Promise<unknown>
   }
@@ -486,6 +488,11 @@ function RequestDetail({
                       const fn = api().summarizeStatsRequest
                       if (!fn) return Promise.reject(new Error(t('当前版本暂不支持 AI 总结')))
                       return fn(payload) as Promise<{ summary?: string; model?: string; resolvedModel?: string }>
+                    }}
+                    onAsk={(payload) => {
+                      const fn = api().askStatsRequest
+                      if (!fn) return Promise.reject(new Error(t('当前版本暂不支持继续追问')))
+                      return fn(payload) as Promise<AskAnswer>
                     }}
                   />
                 </DetailErrorBoundary>

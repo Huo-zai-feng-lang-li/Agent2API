@@ -218,7 +218,9 @@ pub mod session;
 // 共享同一份菜单布局，见该文件模块头
 pub mod sidebar_layout;
 pub mod stats_api;
+pub mod stats_ask;
 pub mod stats_summarize;
+pub(crate) mod stats_transcript;
 pub mod storage_api;
 pub mod stream_keepalive;
 pub mod timeouts_api;

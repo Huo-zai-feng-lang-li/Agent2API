@@ -292,6 +292,11 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             "/api/stats/requests/summarize",
             post(api::stats_summarize::stats_request_summarize),
         )
+        // 就单条请求继续追问：只带与问题相关的片段，回答附轮次引用
+        .route(
+            "/api/stats/requests/ask",
+            post(api::stats_ask::stats_request_ask),
+        )
         // 手动终止一条在途请求（详情弹窗的「终止请求」按钮）。POST 且同样
         // 排在通配之前 —— 顺序理由与上面两条相同
         .route(
