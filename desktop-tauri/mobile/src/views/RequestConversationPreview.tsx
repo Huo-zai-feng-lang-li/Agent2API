@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { fetchRequestRaw, summarizeRequest, type RequestRawBody } from '../core/api-extras'
+import {
+  askRequest,
+  fetchRequestRaw,
+  summarizeRequest,
+  type AskCitation,
+  type RequestRawBody,
+} from '../core/api-extras'
 import { store } from '../core/store'
 import { ConnectedButtonGroup, TonalChip } from '../ui/components'
 
@@ -126,6 +132,87 @@ function parseLightweightTurns(raw: RequestRawBody): MobileTurn[] {
 
 const mobileSummaryCache = new Map<string, { summary: string; model?: string }>()
 
+const ASK_CACHE_KEY = 'wb.reqThreads.mobile.v1'
+const ASK_CACHE_LIMIT = 12
+const ASK_MAX_TURNS = 8
+const ASK_MAX_HISTORY_TURNS = 4
+const ASK_MAX_QUESTION_CHARS = 2000
+
+type MobileAskTurn = {
+  q: string
+  a: string
+  citations: AskCitation[]
+  ts: number
+}
+
+const mobileAskThreads = new Map<string, MobileAskTurn[]>()
+
+function isAskCitation(value: unknown): value is AskCitation {
+  return typeof value === 'object' && value !== null && typeof (value as AskCitation).index === 'number'
+}
+
+function readMobileAskThread(requestId: string): MobileAskTurn[] {
+  if (!requestId) return []
+  const memory = mobileAskThreads.get(requestId)
+  if (memory) return memory
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(ASK_CACHE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const turns = Array.isArray(parsed?.[requestId])
+      ? (parsed[requestId] as unknown[])
+          .filter((item): item is MobileAskTurn => {
+            if (!item || typeof item !== 'object') return false
+            const turn = item as MobileAskTurn
+            return typeof turn.q === 'string' && typeof turn.a === 'string'
+          })
+          .map(turn => ({
+            q: turn.q,
+            a: turn.a,
+            ts: typeof turn.ts === 'number' ? turn.ts : 0,
+            citations: Array.isArray(turn.citations)
+              ? turn.citations.filter(isAskCitation)
+              : [],
+          }))
+          .slice(-ASK_MAX_TURNS)
+      : []
+    if (turns.length) mobileAskThreads.set(requestId, turns)
+    return turns
+  } catch {
+    return []
+  }
+}
+
+function writeMobileAskThread(requestId: string, turns: MobileAskTurn[]) {
+  if (!requestId) return
+  if (turns.length) mobileAskThreads.set(requestId, turns)
+  else mobileAskThreads.delete(requestId)
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.localStorage.getItem(ASK_CACHE_KEY)
+    const map: Record<string, MobileAskTurn[]> = raw ? JSON.parse(raw) : {}
+    if (turns.length) map[requestId] = turns.slice(-ASK_MAX_TURNS)
+    else delete map[requestId]
+
+    const keys = Object.keys(map)
+    if (keys.length > ASK_CACHE_LIMIT) {
+      keys.sort((a, b) => {
+        const aTs = map[a]?.[map[a].length - 1]?.ts || 0
+        const bTs = map[b]?.[map[b].length - 1]?.ts || 0
+        return aTs - bTs
+      })
+      for (const oldKey of keys.slice(0, keys.length - ASK_CACHE_LIMIT)) {
+        delete map[oldKey]
+        mobileAskThreads.delete(oldKey)
+      }
+    }
+    window.localStorage.setItem(ASK_CACHE_KEY, JSON.stringify(map))
+  } catch {
+    // localStorage 不可用时只保留内存态
+  }
+}
+
 export function RequestConversationPreview({
   requestId,
   rowId,
@@ -144,6 +231,12 @@ export function RequestConversationPreview({
   const [summaryError, setSummaryError] = useState('')
   const seqRef = useRef(0)
 
+  const [askTurns, setAskTurns] = useState<MobileAskTurn[]>(() => readMobileAskThread(requestId))
+  const [question, setQuestion] = useState('')
+  const [asking, setAsking] = useState(false)
+  const [askError, setAskError] = useState('')
+  const askSeqRef = useRef(0)
+
   const cacheKey = `${requestId}:${roleFilter}`
 
   useEffect(() => {
@@ -152,6 +245,14 @@ export function RequestConversationPreview({
     setSummaryError('')
     setSummaryData(mobileSummaryCache.get(cacheKey) || null)
   }, [cacheKey])
+
+  useEffect(() => {
+    askSeqRef.current += 1
+    setAsking(false)
+    setAskError('')
+    setQuestion('')
+    setAskTurns(requestId ? readMobileAskThread(requestId) : [])
+  }, [requestId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -198,6 +299,54 @@ export function RequestConversationPreview({
     } finally {
       if (seqRef.current === seq) setSummaryLoading(false)
     }
+  }
+
+  const handleAsk = async () => {
+    const text = question.trim()
+    if (!requestId || !text || asking) return
+    const seq = ++askSeqRef.current
+    setAsking(true)
+    setAskError('')
+    const history = askTurns.slice(-ASK_MAX_HISTORY_TURNS).flatMap(turn => [
+      { role: 'user' as const, content: turn.q },
+      { role: 'assistant' as const, content: turn.a },
+    ])
+    try {
+      const res = await askRequest({
+        id: requestId,
+        rowId,
+        question: text,
+        history,
+      })
+      if (askSeqRef.current !== seq) return
+      const answer = typeof res?.answer === 'string' ? res.answer.trim() : ''
+      if (!answer) {
+        setAskError('模型没有返回有效回答')
+        return
+      }
+      const citations = Array.isArray(res?.citations)
+        ? res.citations.filter(isAskCitation)
+        : []
+      const next = [...askTurns, { q: text, a: answer, citations, ts: Date.now() }].slice(
+        -ASK_MAX_TURNS,
+      )
+      setAskTurns(next)
+      writeMobileAskThread(requestId, next)
+      setQuestion('')
+    } catch (err) {
+      if (askSeqRef.current !== seq) return
+      setAskError(err instanceof Error ? err.message : '追问失败')
+    } finally {
+      if (askSeqRef.current === seq) setAsking(false)
+    }
+  }
+
+  const clearAsk = () => {
+    askSeqRef.current += 1
+    setAsking(false)
+    setAskError('')
+    setAskTurns([])
+    writeMobileAskThread(requestId, [])
   }
 
   return (
@@ -248,6 +397,121 @@ export function RequestConversationPreview({
             >
               {summaryData.summary}
             </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!rawLoading && !rawError && turns.length > 0 ? (
+        <div
+          className='fc-inner-block'
+          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--fc-text)' }}>
+                就这条对话继续问
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--fc-text-tertiary)', marginTop: 2 }}>
+                只读原文，不写请求日志
+              </div>
+            </div>
+            {askTurns.length ? (
+              <button
+                type='button'
+                className='fc-btn is-sm is-pill'
+                disabled={asking}
+                onClick={clearAsk}
+              >
+                清空
+              </button>
+            ) : null}
+          </div>
+
+          {askTurns.length ? (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 9,
+                maxHeight: 280,
+                overflowY: 'auto',
+                paddingRight: 2,
+              }}
+            >
+              {askTurns.map((turn, index) => (
+                <div key={`${turn.ts}:${index}`} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--fc-text-secondary)' }}>
+                    <b style={{ color: 'var(--fc-text)' }}>你：</b>
+                    <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{turn.q}</span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      lineHeight: 1.55,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      color: 'var(--fc-text)',
+                      background: 'var(--fc-card)',
+                      border: '1px solid var(--fc-divider)',
+                      borderRadius: 10,
+                      padding: '8px 10px',
+                    }}
+                  >
+                    {turn.a}
+                  </div>
+                  {turn.citations.length ? (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                      <span style={{ fontSize: 10.5, color: 'var(--fc-text-tertiary)' }}>参考</span>
+                      {turn.citations.map((citation, citationIndex) => (
+                        <span
+                          key={`${citation.index}:${citationIndex}`}
+                          title={citation.excerpt || ''}
+                          style={{
+                            fontSize: 10.5,
+                            color: 'var(--fc-text-secondary)',
+                            border: '1px solid var(--fc-divider)',
+                            borderRadius: 999,
+                            padding: '2px 7px',
+                            maxWidth: '100%',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {citation.label || `第 ${citation.index} 条`}
+                          {citation.tool ? ` · ${citation.tool}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <textarea
+            className='fc-textarea'
+            rows={2}
+            maxLength={ASK_MAX_QUESTION_CHARS}
+            value={question}
+            disabled={asking}
+            placeholder='例如：第 3 步到底改了什么参数？'
+            aria-label='就这条对话继续问'
+            style={{ minHeight: 56, resize: 'vertical', fontSize: 12.5 }}
+            onChange={event => setQuestion(event.target.value)}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type='button'
+              className='fc-btn is-sm is-primary is-pill'
+              disabled={!question.trim() || asking}
+              onClick={() => void handleAsk()}
+            >
+              {asking ? '回答中…' : '发送'}
+            </button>
+          </div>
+          {askError ? (
+            <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>{askError}</div>
           ) : null}
         </div>
       ) : null}

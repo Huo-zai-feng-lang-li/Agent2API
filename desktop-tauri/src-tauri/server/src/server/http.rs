@@ -297,6 +297,11 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             "/api/stats/requests/ask",
             post(api::stats_ask::stats_request_ask),
         )
+        // 只返回与问题相关的片段，不调用模型；给对话助手的只读工具用
+        .route(
+            "/api/stats/requests/excerpt",
+            post(api::stats_ask::stats_request_excerpt),
+        )
         // 手动终止一条在途请求（详情弹窗的「终止请求」按钮）。POST 且同样
         // 排在通配之前 —— 顺序理由与上面两条相同
         .route(

@@ -330,6 +330,34 @@ export function summarizeRequest(payload: {
   })
 }
 
+export type AskCitation = {
+  index: number
+  role?: string
+  label?: string
+  excerpt?: string
+  tool?: string
+}
+
+export type AskAnswer = {
+  success?: boolean
+  answer?: string
+  citations?: AskCitation[]
+  model?: string
+  resolvedModel?: string
+}
+
+export function askRequest(payload: {
+  id: string
+  rowId?: number
+  question: string
+  history: Array<{ role: 'user' | 'assistant'; content: string }>
+}): Promise<AskAnswer> {
+  return apiCall('/api/stats/requests/ask', {
+    method: 'POST',
+    body: payload,
+  })
+}
+
 export function clearRequests(mode: 'raw' | 'all' = 'all'): Promise<unknown> {
   return apiCall(`/api/stats/requests?mode=${mode}`, { method: 'DELETE' })
 }

@@ -324,5 +324,12 @@
   "项目": "Projeto",
   "额度窗口": "Janela de cota",
   "首轮回答完成后自动总结；这会调用所选模型并消耗额度。": "Gera um título após a primeira resposta. Isso chama o modelo selecionado e consome cota.",
-  "默认行为": "Comportamento padrão"
+  "默认行为": "Comportamento padrão",
+  "读取请求对话片段": "Ler trecho da conversa da requisição",
+  "按请求 id 读取与问题相关的对话、工具调用和结果片段，用于回答具体动作。": "Lê a conversa, chamadas de ferramenta e resultados relevantes para uma pergunta de um id de requisição; usado para explicar ações concretas.",
+  "缺少请求 id": "Falta o id da requisição",
+  "缺少要查的问题": "Falta a pergunta a consultar",
+  "问题最长 {n} 字": "A pergunta tem no máximo {n} caracteres",
+  "没有找到与这个问题相关的片段": "Nenhum trecho corresponde a esta pergunta",
+  "{n} 条相关片段": "{n} trechos relevantes"
 }

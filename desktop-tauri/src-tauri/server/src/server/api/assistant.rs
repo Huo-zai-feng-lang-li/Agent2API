@@ -61,7 +61,7 @@ const MAX_MODEL_CHARS: usize = 128;
 /// 不是防用户，是防「前端 bug 把上下文堆到几千条」把网关的内存与上游的
 /// 上下文窗口一起打爆：200 条足够一场长会话（每条都是完整一问一答）。
 const MAX_MESSAGES: usize = 200;
-/// tools 数组的长度上限（前端目前最多 15 只，留足余量）
+/// tools 数组的长度上限（前端目前 30+ 只，留足余量）
 const MAX_TOOLS: usize = 64;
 /// 思考等级的长度上限（与 `model_rules::normalize_reasoning` 同一口径）
 const MAX_REASONING_CHARS: usize = 32;

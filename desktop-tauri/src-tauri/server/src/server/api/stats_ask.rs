@@ -1,8 +1,9 @@
-//! 单条请求日志的「继续问」。
+//! 单条请求日志的「继续问」与「取片段」。
 //!
-//! 输入是用户在详情里的追问，输出是一段只基于该请求原文的回答 + 引用编号。
-//! 与总结共用 `stats_summarize` 的原文读取、模型解析和非流式补全；差别只在
-//! 输入构造：这里先按问题检索相关轮次，避免每轮都重发整包报文。
+//! `ask` 输入是用户在详情里的追问，输出是一段只基于该请求原文的回答 + 引用编号。
+//! `excerpt` 只返回同一套检索出的片段，不调用模型，供 AI 助手工具使用。
+//! 两者共用 `stats_summarize` 的原文读取，以及下面的 `build_evidence`；差别只在
+//! 取到片段之后要不要再走一次补全。
 //!
 //! ── 性能约束 ────────────────────────────────────────────────
 //! - 原文超过 12 MB 直接拒绝：解析是线性，但超大 SSE 会让一次追问明显卡顿。
@@ -23,7 +24,7 @@ use crate::server::{
 };
 
 use super::stats_summarize::{complete_json, load_raw_value, resolve_model_name};
-use super::stats_transcript::{clip_chars, Transcript};
+use super::stats_transcript::{clip_chars, Citation, Transcript};
 
 const MAX_QUESTION_CHARS: usize = 2_000;
 const MAX_HISTORY_MESSAGES: usize = 6;
@@ -48,31 +49,10 @@ pub async fn stats_request_ask(State(state): State<ServerState>, body: Bytes) ->
         Ok(value) => value,
         Err(error) => return errors::management_error(400, error.message),
     };
-    let id = payload
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if id.is_empty() {
-        return errors::management_error(400, "缺少 id 参数");
-    }
-    let question = payload
-        .get("question")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if question.is_empty() {
-        return errors::management_error(400, "缺少 question 参数");
-    }
-    if question.chars().count() > MAX_QUESTION_CHARS {
-        return errors::management_error(400, format!("问题最长 {MAX_QUESTION_CHARS} 字"));
-    }
-    let row_id = payload
-        .get("rowId")
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0);
+    let (id, row_id, question) = match parse_target(&payload) {
+        Ok(value) => value,
+        Err(message) => return errors::management_error(400, message),
+    };
     let requested_model = payload
         .get("model")
         .and_then(Value::as_str)
@@ -87,6 +67,54 @@ pub async fn stats_request_ask(State(state): State<ServerState>, body: Bytes) ->
     }
 }
 
+/// POST /api/stats/requests/excerpt —— 只返回与问题相关的片段，不调用模型。
+///
+/// 给对话助手的工具用：助手自己基于片段回答，避免一次提问触发两次模型调用。
+pub async fn stats_request_excerpt(State(state): State<ServerState>, body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(value) => value,
+        Err(error) => return errors::management_error(400, error.message),
+    };
+    let (id, row_id, question) = match parse_target(&payload) {
+        Ok(value) => value,
+        Err(message) => return errors::management_error(400, message),
+    };
+
+    match excerpt_impl(&state, &id, row_id, &question).await {
+        Ok(value) => ok_json(value),
+        Err(error) => error.into_response(),
+    }
+}
+
+fn parse_target(payload: &Value) -> Result<(String, Option<i64>, String), String> {
+    let id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if id.is_empty() {
+        return Err("缺少 id 参数".to_string());
+    }
+    let question = payload
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if question.is_empty() {
+        return Err("缺少 question 参数".to_string());
+    }
+    if question.chars().count() > MAX_QUESTION_CHARS {
+        return Err(format!("问题最长 {MAX_QUESTION_CHARS} 字"));
+    }
+    let row_id = payload
+        .get("rowId")
+        .and_then(Value::as_i64)
+        .filter(|value| *value > 0);
+    Ok((id, row_id, question))
+}
+
 async fn ask_impl(
     state: &ServerState,
     id: &str,
@@ -95,6 +123,46 @@ async fn ask_impl(
     requested_model: &str,
     history: Vec<Value>,
 ) -> Result<Value, errors::GatewayError> {
+    let (evidence, citations) = load_evidence(state, id, row_id, question).await?;
+    let model = resolve_model_name(state, id, row_id, requested_model).await?;
+    let mut messages = history;
+    messages.push(json!({
+        "role": "user",
+        "content": format!("问题：{question}\n\n记录：\n{evidence}")
+    }));
+
+    let (answer, resolved_model) =
+        complete_json(state, &model, ASK_PROMPT, messages, ASK_MAX_TOKENS).await?;
+
+    Ok(json!({
+        "success": true,
+        "answer": answer,
+        "citations": citations,
+        "model": model,
+        "resolvedModel": resolved_model,
+    }))
+}
+
+async fn excerpt_impl(
+    state: &ServerState,
+    id: &str,
+    row_id: Option<i64>,
+    question: &str,
+) -> Result<Value, errors::GatewayError> {
+    let (evidence, citations) = load_evidence(state, id, row_id, question).await?;
+    Ok(json!({
+        "success": true,
+        "evidence": evidence,
+        "citations": citations,
+    }))
+}
+
+async fn load_evidence(
+    state: &ServerState,
+    id: &str,
+    row_id: Option<i64>,
+    question: &str,
+) -> Result<(String, Vec<Citation>), errors::GatewayError> {
     let raw_value = load_raw_value(state, id, row_id).await?;
     let req_raw = raw_value
         .get("requestBody")
@@ -104,7 +172,17 @@ async fn ask_impl(
         .get("responseBody")
         .and_then(Value::as_str)
         .unwrap_or("");
+    build_evidence(req_raw, res_raw, question)
+}
 
+/// 纯函数：从请求/响应原文里挑出与问题相关的片段。
+///
+/// `ask` 与 `excerpt` 共用，保证两个入口选段、截断和引用编号完全一致。
+fn build_evidence(
+    req_raw: &str,
+    res_raw: &str,
+    question: &str,
+) -> Result<(String, Vec<Citation>), errors::GatewayError> {
     if req_raw.len().saturating_add(res_raw.len()) > MAX_RAW_BYTES {
         return Err(errors::GatewayError::with_status(
             413,
@@ -124,25 +202,7 @@ async fn ask_impl(
             "没有找到与这个问题相关的对话记录，换个问法试试",
         ));
     }
-
-    let model = resolve_model_name(state, id, row_id, requested_model).await?;
-    let mut messages = history;
-    messages.push(json!({
-        "role": "user",
-        "content": format!("问题：{question}\n\n记录：\n{evidence}")
-    }));
-
-    let (answer, resolved_model) =
-        complete_json(state, &model, ASK_PROMPT, messages, ASK_MAX_TOKENS).await?;
-    let citations = transcript.citations(&indexes);
-
-    Ok(json!({
-        "success": true,
-        "answer": answer,
-        "citations": citations,
-        "model": model,
-        "resolvedModel": resolved_model,
-    }))
+    Ok((evidence, transcript.citations(&indexes)))
 }
 
 fn parse_history(value: Option<&Value>) -> Vec<Value> {
@@ -185,6 +245,43 @@ fn parse_history(value: Option<&Value>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_keeps_tool_action_and_citation() {
+        let req = json!({
+            "messages": [
+                { "role": "user", "content": "帮我查上海天气" },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": { "name": "get_weather", "arguments": "{\"city\":\"上海\"}" }
+                    }]
+                },
+                { "role": "tool", "tool_call_id": "call_1", "content": "晴，26 度" }
+            ]
+        })
+        .to_string();
+        let res = json!({
+            "choices": [{ "message": { "role": "assistant", "content": "上海今天晴，26 度。" } }]
+        })
+        .to_string();
+
+        let (evidence, citations) =
+            build_evidence(&req, &res, "这次用了什么工具，参数是什么").unwrap();
+        assert!(evidence.contains("[#"));
+        assert!(evidence.contains("get_weather"));
+        assert!(!citations.is_empty());
+    }
+
+    #[test]
+    fn evidence_rejects_oversized_raw_body() {
+        let oversized = "x".repeat(MAX_RAW_BYTES + 1);
+        let error = build_evidence(&oversized, "", "问了什么").unwrap_err();
+        assert_eq!(error.status_code, 413);
+    }
 
     #[test]
     fn history_keeps_last_six_and_clips_each_message() {

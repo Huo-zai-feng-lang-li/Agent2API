@@ -324,5 +324,12 @@
   "项目": "Project",
   "额度窗口": "Quota window",
   "首轮回答完成后自动总结；这会调用所选模型并消耗额度。": "Generate a title after the first reply completes. This calls the selected model and consumes quota.",
-  "默认行为": "Default behavior"
+  "默认行为": "Default behavior",
+  "读取请求对话片段": "Read request transcript excerpt",
+  "按请求 id 读取与问题相关的对话、工具调用和结果片段，用于回答具体动作。": "Read the conversation, tool calls, and tool results relevant to a question for a request id; used to explain concrete actions.",
+  "缺少请求 id": "Missing request id",
+  "缺少要查的问题": "Missing question to look up",
+  "问题最长 {n} 字": "Question is limited to {n} characters",
+  "没有找到与这个问题相关的片段": "No excerpt matched this question",
+  "{n} 条相关片段": "{n} relevant excerpts"
 }
