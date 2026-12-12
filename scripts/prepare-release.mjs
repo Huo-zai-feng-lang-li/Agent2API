@@ -288,7 +288,11 @@ function main() {
     console.log(`✅ Cargo.lock 已同步到 ${targetVersion}`)
 
     console.log('\n→ 运行全链路启动、存量数据整理与管理面板核心接口冒烟测试…')
-    const smokeRes = runSpawn('node', ['scripts/cargo-test.mjs', '--lib', 'server::native_gateway_tests::full_lifecycle_bootstrap_maintenance_and_panel_smoke'], { cwd: ROOT })
+    const smokeRes = runSpawn('node', ['scripts/cargo-test.mjs', '--lib', 'server::native_gateway_tests::full_lifecycle_bootstrap_maintenance_and_panel_smoke'], {
+      cwd: ROOT,
+      // 该冒烟用例会深递归启动网关；Windows 测试线程默认栈只有 2 MiB，需显式抬高。
+      env: { ...process.env, RUST_MIN_STACK: process.env.RUST_MIN_STACK || '16777216' },
+    })
     if (smokeRes.status !== 0) throw new Error('全链路启动冒烟测试未通过，已拦截发版准备')
 
     console.log('\n→ 重建手机端界面产物（同步新版本号与缓存哈希）…')

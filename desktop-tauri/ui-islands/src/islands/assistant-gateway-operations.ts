@@ -46,6 +46,21 @@ function preview(data: unknown, maxChars = 500): string {
   return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars)}…`
 }
 
+const SECRET_FIELD = /(token|secret|password|passwd|authorization|cookie|api[_-]?key|private[_-]?key|client[_-]?secret|credential|^key$)/i
+
+/** 管理接口的原始响应可能带账号凭证 / 子 Key；回给模型和本机审计前一律打码。 */
+function redactResult(value: unknown, depth = 0): unknown {
+  if (depth > 8) return '[层级过深]'
+  if (typeof value === 'string') return value.length > 4000 ? `${value.slice(0, 4000)}…` : value
+  if (Array.isArray(value)) return value.slice(0, 100).map(item => redactResult(item, depth + 1))
+  if (!value || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 120)) {
+    out[key] = SECRET_FIELD.test(key) ? '[已打码]' : redactResult(item, depth + 1)
+  }
+  return out
+}
+
 function methodOf(operation: GatewayOperation, requested: unknown): string {
   if (operation.method !== 'ANY') return operation.method
   const method = text(requested).toUpperCase()
@@ -202,7 +217,7 @@ export function createGatewayOperationTools(): {
     id: 'run_gateway_read',
     label: t('执行网关只读操作'),
     kind: 'read',
-    desc: '执行注册表里的 GET 只读操作。operation 必须是 list_gateway_operations 返回的 id；pathParams / query 按清单填写。不要用它执行写操作，也不要自己拼 URL。',
+    desc: '执行注册表里的 GET 只读操作。operation 必须是 list_gateway_operations 返回的 id；pathParams / query 按清单填写。不要用它执行写操作，也不要自己拼 URL。响应中的凭证、Token、子 Key 等密钥字段会自动打码。',
     params: {
       type: 'object',
       properties: {
@@ -219,7 +234,7 @@ export function createGatewayOperationTools(): {
       if (method !== 'GET') throw new Error(t('只读工具只接受 GET 操作；写操作请用 run_gateway_write'))
       const { path, result } = await executeOperation(operation, method, args, context?.signal)
       return {
-        text: compactJson({ operation: operation.id, method, path, result }),
+        text: compactJson({ operation: operation.id, method, path, result: redactResult(result) }),
         summary: t('已读取 {operation}', { operation: operation.id }),
       }
     },
@@ -284,11 +299,12 @@ export function createGatewayOperationTools(): {
           path: operation.path,
           body: preview(bodyOf(args), 300),
           ok: false,
-          result: preview(error instanceof Error ? error.message : String(error), 500),
+          result: preview(redactResult(error instanceof Error ? error.message : String(error)), 500),
         })
         throw error
       }
       const { path, result } = executed
+      const safeResult = redactResult(result)
       const summary = t('已执行 {operation}', { operation: operation.id })
       writeAudit({
         at: Date.now(),
@@ -297,10 +313,10 @@ export function createGatewayOperationTools(): {
         path,
         body: preview(bodyOf(args), 300),
         ok: true,
-        result: preview(result, 500),
+        result: preview(safeResult, 500),
       })
       return {
-        text: compactJson({ operation: operation.id, method, path, result }),
+        text: compactJson({ operation: operation.id, method, path, result: safeResult }),
         summary,
       }
     },
