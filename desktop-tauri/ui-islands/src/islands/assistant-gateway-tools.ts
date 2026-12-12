@@ -376,7 +376,7 @@ export function createGatewayTools(deps: GatewayDeps): {
     id: 'manage_routing',
     label: t('管理路由策略与粘性会话'),
     kind: 'write',
-    desc: '修改网关路由策略或清理粘性会话：action 为 update_routing（全局策略）、update_group（路由分组）、update_errors（错误熔断规则）、clear_sticky（清理粘性会话）、update_compact_routes（压缩路由）、update_title_routes（标题路由）。',
+    desc: '修改网关路由策略或清理粘性会话：action 为 update_routing（全局策略）、update_group（路由分组）、update_errors（错误熔断规则）、clear_sticky（清理粘性会话）、update_compact_routes（压缩路由）、update_title_routes（标题路由）。clear_sticky 不传 id / model 时必须显式传 all: true，工具会自动补上；也可传 id 或 model 只清指定会话。',
     params: {
       type: 'object',
       properties: {
@@ -387,7 +387,7 @@ export function createGatewayTools(deps: GatewayDeps): {
         },
         payload: {
           type: 'object',
-          description: '传递给对应接口的 JSON 参数（clear_sticky 可传空对象或指定 sessionKey/accountId）。',
+          description: '传递给对应接口的 JSON 参数。clear_sticky 不传 id / model 时工具会自动补 all: true；也可传 id（64 位十六进制）或 model 只清指定会话。',
         },
       },
       required: ['action'],
@@ -402,9 +402,12 @@ export function createGatewayTools(deps: GatewayDeps): {
         update_compact_routes: '更新压缩路由映射',
         update_title_routes: '更新标题路由映射',
       }
+      const note = action === 'clear_sticky'
+        ? t('清空全部需显式 all: true（工具会自动补）；也可传 id 或 model 只清指定会话。')
+        : planJsonNote(args.payload)
       return {
         lead: t(labels[action] || action),
-        note: planJsonNote(args.payload),
+        note,
       }
     },
     async run(args, context): Promise<ToolResult> {
@@ -422,9 +425,13 @@ export function createGatewayTools(deps: GatewayDeps): {
         case 'update_errors':
           res = await callJson('PUT', '/api/routing/errors', payload, sig)
           break
-        case 'clear_sticky':
-          res = await callJson('POST', '/api/routing/sticky/clear', payload, sig)
+        case 'clear_sticky': {
+          // 后端无 id / model 时要求显式 all: true；空对象不能直接透传。
+          const sticky = { ...payload }
+          if (sticky.id === undefined && sticky.model === undefined) sticky.all = true
+          res = await callJson('POST', '/api/routing/sticky/clear', sticky, sig)
           break
+        }
         case 'update_compact_routes':
           res = await callJson('PUT', '/api/models/compact-routes', payload, sig)
           break

@@ -7,6 +7,13 @@ import { t } from '../../i18n'
 
 export const RAW_CHUNK_CHARS = 65536
 
+/** 请求详情统一使用左侧半屏抽屉：关闭按钮、遮罩点击关闭和焦点陷阱仍由 Dialog 负责。 */
+export const REQUEST_DETAIL_DRAWER_CLASS = [
+  'top-0 left-0 h-dvh max-h-none w-[calc(100vw-16px)] sm:w-[calc(100vw-24px)] lg:w-[min(720px,50vw)]',
+  '-translate-x-0 -translate-y-0 rounded-none border-y-0 border-l-0 border-r',
+  'data-open:slide-in-from-left-3 data-open:slide-in-from-bottom-0',
+].join(' ')
+
 type ToastWindow = {
   toast?: (message: string, kind?: string) => void
 }
@@ -276,7 +283,7 @@ export class DetailErrorBoundary extends React.Component<DetailErrorBoundaryProp
     if (this.props.scope === 'sheet') {
       return (
         <Dialog open onOpenChange={next => { if (!next) this.props.onClose?.() }}>
-          <DialogContent className='h-[min(620px,calc(100dvh-48px))] w-[min(780px,calc(100vw-32px))] text-foreground'>
+          <DialogContent className={REQUEST_DETAIL_DRAWER_CLASS + ' text-foreground'}>
             <DialogHeader className='shrink-0'>
               <DialogTitle className='truncate text-[15px] font-semibold text-foreground'>
                 {this.props.title || t('请求详情')}

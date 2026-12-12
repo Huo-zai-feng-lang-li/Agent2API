@@ -20,7 +20,7 @@ import {
   isRunning,
   type RequestRow,
 } from './requests/request-detail-pane'
-import { DetailErrorBoundary } from './requests/request-detail-guard'
+import { DetailErrorBoundary, REQUEST_DETAIL_DRAWER_CLASS } from './requests/request-detail-guard'
 import type { AskAnswer, AskPayload } from './requests/request-ask-panel'
 
 export { RequestDetailPane, RequestRoutePane }
@@ -412,7 +412,7 @@ function RequestDetail({
   return (
     <TooltipProvider delay={160}>
       <Dialog open onOpenChange={next => { if (!next) onClose() }}>
-        <DialogContent className='h-[min(620px,calc(100dvh-48px))] w-[min(780px,calc(100vw-32px))] text-foreground'>
+        <DialogContent className={REQUEST_DETAIL_DRAWER_CLASS + ' text-foreground'}>
           <DialogHeader className='shrink-0 gap-2'>
             <div className='flex min-w-0 flex-1 items-center gap-2.5'>
               <DialogTitle className='truncate text-[15px] font-semibold text-foreground'>
