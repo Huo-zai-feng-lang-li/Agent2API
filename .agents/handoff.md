@@ -236,3 +236,11 @@
 - 仍未验证：真实模型 tool_call → 确认卡 → 执行 → 回填的完整链路；369 个通用操作未逐个执行。
 - 下一版候选 `3.6.20`，需用户先确认版本号与逐条发布日志。
 
+
+## 最新任务（2026-12-12）：3.6.20 发布与构建加速
+
+- `v3.6.20` 已发布：Release 四份产物齐全（Windows NSIS、Windows 服务端 exe、Linux 服务端 tar.gz、Android APK）。
+- 当前构建基线：Linux 约 7 分钟、Android 约 1.5 分钟、Windows 桌面约 24 分钟、Windows 服务端约 13 分钟，Windows 合计约 37 分钟。
+- 构建加速方案见 `.agents/plan-发布构建加速.md`：Windows 桌面/服务端拆并行、官方 `actions/cache` 复用 Cargo 产物、Release 全平台成功才发布、`dry_run` 验证入口；仓库 Actions 白名单不允许第三方 action，因此未引入 sccache/rust-cache。
+- 已在 `ci/build-speed` 分支 dry-run 验证：run `48946492479`，Windows 桌面 16m11s、服务端 14m39s 并行，整轮 16m11s；Release 按 dry_run 跳过，v3.6.20 Release 未改动。
+- 仅改 `.github/workflows/build.yml`，未改版本号、未改 release profile、未改产物命名；回滚该文件即可。
