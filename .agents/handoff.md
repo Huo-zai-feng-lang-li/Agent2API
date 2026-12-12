@@ -1,0 +1,237 @@
+# 会话工作总结与交接摘要
+
+> 更新时间：2026-12-10　版本基线：v3.6.13（`main` @ `8ae607e5`）
+
+## 1. 本次工作区改动（未提交）
+
+三块安全/显示修复，全部在 `desktop-tauri/`：
+
+1. **面板登录锁定改用真实客户端 IP**（`server/src/server/api/panel.rs`）
+   - `client_ip()` 复用 `ip_util::extract_client_ip`（仅 TCP 对端为 loopback 且
+     `trust_proxy_headers` 开启时采信 `CF-Connecting-IP` / `X-Real-IP` / `XFF`）。
+   - 锁定、记录失败、清除失败三处统一用该 IP；隧道下不再全网共用一个
+     `127.0.0.1` 锁定桶（旧行为：任何人打 5 次错密码即可锁死管理员）。
+   - `/api/panel/captcha` 也取同一来源，供签发配额使用。
+
+2. **ALTCHA 台账改造**（`server/src/server/altcha.rs`）
+   - 旧实现满 4096 条直接清空整表；仅改成「淘汰最早到期」仍会先淘汰真人
+     正在解的旧题（该回归测试实测必挂）。
+   - 现为 `make_room`：满额先淘汰**发起者自己**签发的题，再淘汰超过
+     `GRACE_MS`(2 分钟) 保护期的闲置题；全是别人的新题时**拒绝签发**
+     （`IssueError::Busy` → 429），不动在案条目。
+   - 台账条目带 `source: IpAddr`，容量仍由 `STORE_CAP=4096` 限住。
+
+3. **提示词自述身份补「来源」显示**（新模块 `core/client/prompt_identity.rs`
+   及 `api/pipeline.rs`、`chat.rs`、`protocol.rs`、`gemini.rs`、
+   `ui-shared/client-identification.ts`）
+   - 只在头部识别为 `other` 时生效，从 system prompt 抓「你是 X / You are X」，
+     只改显示字段 `client` 与 evidence，**不动 `behavior_client`**。
+   - 覆盖 OpenAI Chat（含 `developer` 角色）、Anthropic `system`（字符串 /
+     数组 / 历史 `content` 数组）、Responses `instructions`、Gemini
+     `systemInstruction`。
+   - 防误判：通用开头词（冠词/代词/中文数量词）、泛称整名、>4 词、
+     多词无大写、公式起始符（CSV 注入）一律拒绝。
+
+4. **UA 兜底拆词**（`ui-shared/model-api-key.ts`）：排除平台/引擎词并跟踪
+   括号深度，浏览器式 UA 不再显示 `NT`；拆不出回退「未知客户端」。
+
+5. **文案**：新增「提示词自述身份」，en / ja / ko / pt-BR 已补译，
+   `ui/i18n/combined/*.js` 已重建（5 个文件各 1 行）。
+
+## 2. 验证结果
+
+- `node scripts/cargo-test.mjs`（隔离临时目录）：**960 passed / 0 failed / 11 ignored**。
+  本机需 `RUST_MIN_STACK=33554432`，否则 `native_gateway_tests` 两个用例
+  在 Windows 默认栈下溢出（既有问题，与本次改动无关；单跑或加大栈即通过）。
+- `cargo check --locked -p agent2api-server --bin agent2api-server`：通过。
+- `ui-islands` / `mobile` `npm run typecheck`：通过。
+- `desktop-tauri/i18n` 的 `node build.mjs`：产物与源一致。
+
+## 3. 残留风险（已知）
+
+- ALTCHA 同一公网 IP（NAT / CGNAT 后多人）仍会互相消耗配额；单来源刷题
+  只会踩自己的题，不影响其他 IP。
+- `trust_proxy_headers` 关闭时锁定退回「按 TCP 对端」，隧道下等于退回旧行为。
+- 来源统计里的 `client` 是调用方自述文本，可被伪造（仅影响显示与统计归类）。
+
+## 4. 下一步
+
+- 按 `AGENTS.md` 与 `.agents/skills/release-flow/SKILL.md` 走提交/发版；
+  本次未改版本号，无需 `prepare-release`。
+- 若继续加固：可给 `/api/panel/captcha` 增加按 IP 的签发令牌桶（当前靠
+  自淘汰已阻断跨用户影响，未引入新配置项）。
+
+## 5. 最新任务（2026-12-10）：请求日志总结优化 + 单条追问
+
+> 计划：`.agents/plan-请求日志追问.md`。基线 v3.6.13，未改版本号、未提交。
+
+### 5.1 改动
+
+- 新增 `server/src/server/api/stats_transcript/`（`mod.rs` / `parse.rs` / `tests.rs`）：
+  把 OpenAI Chat、Anthropic Messages、Responses `input`、Gemini `contents` 的请求，
+  以及 JSON / SSE 响应解析成带编号的 `Turn`，保留工具名、工具参数、工具结果。
+- 重写 `server/src/server/api/stats_summarize.rs`：总结输入改为「概况 + 工具动作索引 +
+  头尾对话」，工具参数/结果不再被 300 字截断；提示词改为四段结构化输出并带 `[#n]`
+  依据；模型优先级改为「显式 model > assistant.model > titleModel > 原请求模型」；
+  `max_tokens` 600 → 1200。
+- 新增 `server/src/server/api/stats_ask.rs` 与 `POST /api/stats/requests/ask`：
+  按问题用关键词、中文二元组、工具名、显式序号、最近轮次选片段，证据 ≤ 6k 字，
+  回答带 `[#n]` 引用；空 `RequestTelemetry`，不写请求日志。
+- 桌面端新增 `ui-islands/src/islands/requests/request-ask-panel.tsx`，并在
+  `request-preview-pane.tsx` / `request-detail.tsx` 接入「继续问」；线程按
+  `requestId` 存 localStorage，最多 8 轮 / 12 条请求。总结缓存键升到
+  `wb.reqSummaries.v2`。
+- 桥接：`src-tauri/src/bridge.rs` 与 `server/src/web_shim.rs` 增加 `askStatsRequest`。
+- i18n：`requests` 域新增 20/29 条文案（en/ja/ko/pt-BR/zh-Hant），
+  `i18n/scan.mjs` 登记 `request-preview-pane.tsx` / `request-ask-panel.tsx`，
+  `ui/i18n/combined/*.js` 已重建。
+
+### 5.2 验证
+
+- `cargo test -p agent2api-server --lib`：**976 passed / 0 failed / 11 ignored**。
+- `cargo test ... stats_transcript`：11 passed；`stats_ask`：3 passed；
+  `stats_summarize`：2 passed。
+- `cargo build -p agent2api-server --bin agent2api-server`：通过。
+- `ui-islands` `npm run typecheck` + `npm run build`：通过。
+- `mobile` `npm run typecheck`：通过。
+- `i18n` `node build.mjs`：15 个产物生成，新增文案在 5 种语言中可查。
+- 隔离服务端（`AGENT2API_PROXY_HOME` 临时空目录、`13065`、`127.0.0.1`）：
+  `POST /api/stats/requests/ask` 无原文 → 404；缺 `question` → 400；
+  `POST /api/stats/requests/summarize` 无原文 → 404；测试后已停进程并清理目录。
+
+### 5.3 残留风险 / 未做
+
+- 未做真实模型端到端验收（需要可用的 provider/model）：总结质量与追问命中率
+  仍需在真实请求日志上人工抽检。
+- 移动端 `mobile/src/views/RequestConversationPreview.tsx` 当时只有总结，无追问 UI；
+  后端接口对移动端兼容（已在 6 中补齐）。
+- 追问检索是关键词 + 结构加权，不是向量检索；极长对话中非常隐晦的问法可能漏片段。
+- 总结模型优先级改成主对话模型优先后，原本用 `titleModel` 省成本的用户会变慢/变贵；
+  是否需要独立「总结模型」配置项尚未确认。
+- 原文 >12 MB 直接拒绝追问；无调试原文时只能看本机直读预览。
+- i18n 全量 scan 仍有基线遗留的 3k+ 未登记键（与本次无关），本次新增键已补齐。
+
+## 6. 最新任务（2026-12-10）：移动端请求问答 + 对话助手片段工具
+
+> 计划：`.agents/plan-移动端与对话追问.md`。基线 v3.6.16，未改版本号。
+
+### 6.1 改动
+
+- 后端 `api/stats_ask.rs`：抽出 `build_evidence`，新增
+  `POST /api/stats/requests/excerpt`，只返回带 `[#n]` 的片段与引用，不调用模型；
+  `ask` 与 `excerpt` 共用同一套原文读取、12 MB 上限、问题 2000 字上限与选段逻辑。
+- AI 助手新增只读工具 `read_request_excerpt`（`assistant-gateway-tools.ts`）：
+  参数 `id / question / rowId?`，先 `list_request_logs` 拿 id，再读片段；
+  回答用 `[#n]` 引用。工具进入 `ASSISTANT_TOOLS` / `TOOL_META` /
+  `ALL_TOOL_IDS`（31 → 32），默认开启；默认系统提示词与 `list_request_logs`
+  描述已补用法。
+- 移动端 `api-extras.ts` 增加 `askRequest`；`RequestConversationPreview.tsx`
+  增加追问块（线程、输入、发送、清空、引用 chip），线程存
+  `wb.reqThreads.mobile.v1`，最多 8 轮 / 缓存 12 条，历史只带最近 4 轮。
+- i18n：助手工具新增 7 条文案，en / ja / ko / pt-BR / zh-Hant 已补，
+  `ui/i18n/combined/*.js` 已重建。
+- 前端默认系统提示词（`assistant-state.ts`）同步后端版本，补上请求片段工具用法。
+
+### 6.2 验证
+
+- `cargo test -p agent2api-server --lib`：**980 passed / 0 failed / 11 ignored**。
+- `cargo check --locked -p agent2api-server --bin agent2api-server`：通过。
+- `ui-islands` typecheck + build：通过；`mobile` typecheck + build：通过。
+- i18n `node build.mjs`：通过；五语 combined 均含新增键。
+- 隔离服务端（临时目录 / 13065 / 127.0.0.1）：
+  `/excerpt` 缺 id → 400；缺 question → 400；无原文 → 404；
+  插入测试 `request_raw` 后 → 200，返回 `evidence` 与 `citations`。
+  测试后已停进程并清理临时目录。
+
+### 6.3 边界 / 未做
+
+- 移动端 AI 助手对话页（`ChatView.tsx`）仍没有工具循环，不能直接调用
+  `read_request_excerpt`；本次接入的是桌面端 / 网页面板助手。
+- 移动端问答是单条请求追问，不做跨请求检索。
+- 片段选择仍是关键词 + 结构加权，不是向量检索。
+
+## 7. 最新发布（2026-12-12）：3.6.19 网关操作台
+
+> 发布提交 `9c175767`，tag `v3.6.19`；更新日志 `docs/release-notes/3.6.19.md`。
+
+### 7.1 已完成
+
+- 空对话快捷入口：「最近请求复盘」，读取最近 10 条请求正文并详细分析。
+- 新只读工具 `summarize_recent_requests`：1–20 条，3 路并发、5 分钟缓存，
+  单条证据 700/1500 字，总输出 24000 字；无正文标注 `rawAvailable=false`。
+- 新只读工具 `audit_model_duplicates`：同提供商重复 / 跨提供商同名 / 别名冲突。
+- 新通用操作工具：`list_gateway_operations`、`run_gateway_read`、`run_gateway_write`；
+  注册表 229 条，从 `server/http.rs` 生成，`prebuild` 校验过期。
+- 通用操作按 operation id 执行，路径参数拒绝 `.` / `..`；读写响应递归打码
+  Token / secret / key / cookie 等字段；写操作走确认卡并写本机审计。
+- 助手工具 32 → 37，默认开启；五语文案补齐；桌面与手机共用一张总结/追问卡。
+- 全链路验证：UI typecheck/build、mobile build、Rust `cargo check`、
+  assistant_config 2 项、冒烟测试、229 操作清单检查均通过。
+- CI：`build` v3.6.19 四 job 全绿，Release 已发布 4 个产物；
+  `rust-tests` / `frontend-artifacts` 在 main 全绿。
+
+### 7.2 已知边界
+
+- 移动端 `ChatView.tsx` 仍未接入 37 个助手工具的执行循环；手机端可使用
+  请求总结 / 追问，但不能直接操作整个网关。
+- 通用操作没有服务端审计表、配置快照或回滚；本机审计只存
+  `wb.gatewayOps.audit.v1`，最多 200 条。
+- `glm-5.3-flash` 强制思考，只支持 low/high/max，不能完全关闭思考。
+- Windows 默认 2 MiB 测试线程栈下，全链路冒烟会栈溢出；`prepare-release.mjs`
+  已显式设置 `RUST_MIN_STACK=16 MiB`，产品运行不受影响。
+
+## 8. 待决策：手机对话操控整个网关的风险
+
+> 记录于 2026-12-12，尚未做。当前手机端 ChatView 没有工具循环。
+
+### 8.1 主要风险
+
+- 高破坏面：手机可执行删账号、清日志、换 Key、改安全/CORS、停隧道、还原备份；
+  误触和丢失设备后的后果比桌面端更大。
+- 确认链更弱：小屏、滚动、后台切换、通知预览、截图/录屏都可能泄露或误确认；
+  必须沿用桌面端确认卡，不能只在模型侧“答应不执行”。
+- 提示词注入：请求正文、工具结果、模型输出都是不可信输入；一条恶意正文
+  可能诱导模型选择危险操作。仅靠前端工具白名单不够。
+- 身份与重放：手机 WebView 的登录态 / API Key 更容易被窃取；弱网重试会造成
+  重复写、丢失响应后的“已执行但界面不知道”；需要服务端幂等键。
+- 审计不足：当前通用操作只有本机 `wb.gatewayOps.audit.v1`，最多 200 条；
+  手机清理数据即丢，无法做团队追责、回滚或异常复盘。
+- 数据外发：手机对话会把请求正文片段发给总结模型；日志可能含客户数据、
+  凭证或个人信息，需要脱敏与保留策略。
+- 并发冲突：手机和桌面同时改配置，没有乐观锁/版本号，可能互相覆盖。
+
+### 8.2 适合做吗
+
+不建议一步做到“手机拥有整个网关权限”。更合适的分层：
+
+1. 先做只读：最近请求复盘、重复模型审计、配置/账号/路由查询。
+2. 再做少量可逆写：启停模型、改备注、清限流冷却；每步确认 + 服务端审计。
+3. 最后才考虑高危写：删账号、清日志、换 Key、改安全配置、还原备份；
+   需要二次验证（PIN/生物识别）、服务端权限策略、幂等键、快照/回滚。
+4. 默认关闭“手机高危操作”，按设备/角色单独授权；服务端记录操作者、
+   设备、请求体摘要与结果，不只依赖 localStorage。
+
+结论：手机端适合先做“只读网关助手”；全权限操控应作为独立高风险功能，
+先补服务端审计、权限分级、幂等与回滚，再评估是否开放。
+
+## 7.3 3.6.19 发布后：清空日志与工具调用修复（未发版）
+
+- `clear_logs` 改为 `DELETE /api/logs?all=1`；工具描述与前后端默认提示词
+  明确只走 `run_checkin_tasks_maintenance`，不要猜维护路径。
+- 404 误判收窄为仅 `/api/assistant/`；管理接口保留 `Not found: METHOD PATH`。
+- 操作注册表生成器改为括号平衡解析，排除 `/api/logs`、`/api/maintenance/{*rest}`；
+  重新生成 **369** 个操作（原 229 是旧解析漏路由的数量）。
+- 桌面 UI build、移动端 build、Rust `cargo check`、assistant_config 测试通过。
+- 隔离临时数据目录冒烟：`DELETE /api/logs?all=1` 200；猜的
+  `POST /api/maintenance/clear-logs` 404；39 个只读工具路径全部 200。
+- 尚未提交 / 发版；若发补丁，版本应为 `3.6.20`，需用户确认发布日志。
+
+## 7.4 37 个助手工具审计与请求详情抽屉（2026-12-12，未发版）
+
+- 37/37 契约通过；20/20 只读工具执行通过；17/17 写/执行工具 plan 通过。
+- 16/17 写/执行工具有成功执行证据；`manage_accounts_advanced` 的 `refresh_expiring` 只到后端冷却错误，未完成成功执行。
+- `clear_logs` 工具级隔离执行通过（DELETE /api/logs?all=1）；`clear_sticky` 自动补 all:true 后通过；`manage_models_catalog` add/remove 通过。
+- 39 个直接管理端点与 369 个注册表操作静态交叉核对，除有意排除的 logs/update 两处外均命中真实路由。
+- 请求详情改为左侧半屏抽屉，遮罩点击或右上角 X 关闭；桌面 UI build 与 Rust cargo check 通过。
+- 仍未验证：真实模型 tool_call → 确认卡 → 执行 → 回填的完整链路；369 个通用操作未逐个执行。
+- 下一版候选 `3.6.20`，需用户先确认版本号与逐条发布日志。
