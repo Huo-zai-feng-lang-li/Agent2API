@@ -45,6 +45,10 @@
 //!   AGENT2API_IMAGE_COMPRESS_CACHE_MB  会话图片压缩结果的内存缓存上限
 //!                               （MiB，默认 128，范围 8~4096，口径同上）
 
+// rustc 1.100 在 Windows + release 下对深层 h2 类型的 `Send` 自动 trait
+// 求解会超过默认递归深度；这里只放宽本二进制的求解上限，不改变任何运行逻辑。
+#![recursion_limit = "256"]
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
