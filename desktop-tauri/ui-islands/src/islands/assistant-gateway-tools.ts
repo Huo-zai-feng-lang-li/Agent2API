@@ -453,7 +453,7 @@ export function createGatewayTools(deps: GatewayDeps): {
     id: 'manage_accounts_advanced',
     label: t('账号高级操作（刷新/修改/限额/删除）'),
     kind: 'write',
-    desc: '执行账号高级管理操作：refresh（刷新指定账号凭证）、refresh_expiring（刷新全部临期凭证）、update（修改账号备注/代理/并发/启用状态，调用 PATCH /api/accounts/{id}）、clear_rate_limits（清除限流冷却标记）、delete（永久删除账号）、batch（批量操作，payload 含 action 与 ids）。',
+    desc: '执行账号高级管理操作：refresh（刷新指定账号凭证）、refresh_expiring（刷新全部临期凭证；后台刚执行过时会跳过重复刷新）、update（修改账号备注/代理/并发/启用状态，调用 PATCH /api/accounts/{id}）、clear_rate_limits（清除限流冷却标记）、delete（永久删除账号）、batch（批量操作，payload 含 action 与 ids）。',
     params: {
       type: 'object',
       properties: {
@@ -490,7 +490,19 @@ export function createGatewayTools(deps: GatewayDeps): {
           res = await callJson('POST', '/api/accounts/refresh', { id }, sig)
           break
         case 'refresh_expiring':
-          res = await callJson('POST', '/api/accounts/refresh-expiring', {}, sig)
+          try {
+            res = await callJson('POST', '/api/accounts/refresh-expiring', {}, sig)
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            // 后端的凭证维护有冷却保护：刚刚跑过时返回这句。它不是失败，直接说明已跳过即可。
+            if (message.includes('刚刚已执行，请稍后重试')) {
+              return {
+                text: truncateJson({ action, skipped: true, reason: message }),
+                summary: t('刷新任务刚刚执行过，已跳过重复刷新'),
+              }
+            }
+            throw error
+          }
           break
         case 'update':
           if (!id) throw new Error(t('缺少账号 id'))

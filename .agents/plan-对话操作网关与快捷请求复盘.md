@@ -234,3 +234,4 @@
 - `manage_models_catalog` 的 `add_custom` / `remove_custom` 已在隔离服务器执行通过。
 - 请求详情由居中 Dialog 改为左侧半屏抽屉：`REQUEST_DETAIL_DRAWER_CLASS` 统一主界面与错误边界；点遮罩或右上角 X 关闭。
 - 待确认：是否发 `3.6.20`，发布日志需先逐条过目。
+

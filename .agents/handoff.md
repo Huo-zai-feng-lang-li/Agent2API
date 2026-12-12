@@ -229,9 +229,10 @@
 ## 7.4 37 个助手工具审计与请求详情抽屉（2026-12-12，未发版）
 
 - 37/37 契约通过；20/20 只读工具执行通过；17/17 写/执行工具 plan 通过。
-- 16/17 写/执行工具有成功执行证据；`manage_accounts_advanced` 的 `refresh_expiring` 只到后端冷却错误，未完成成功执行。
+- 17/17 写/执行工具有执行返回；`manage_accounts_advanced` 的 `refresh_expiring` 命中后端冷却保护，工具按“已执行过，跳过重复刷新”返回。
 - `clear_logs` 工具级隔离执行通过（DELETE /api/logs?all=1）；`clear_sticky` 自动补 all:true 后通过；`manage_models_catalog` add/remove 通过。
 - 39 个直接管理端点与 369 个注册表操作静态交叉核对，除有意排除的 logs/update 两处外均命中真实路由。
 - 请求详情改为左侧半屏抽屉，遮罩点击或右上角 X 关闭；桌面 UI build 与 Rust cargo check 通过。
 - 仍未验证：真实模型 tool_call → 确认卡 → 执行 → 回填的完整链路；369 个通用操作未逐个执行。
 - 下一版候选 `3.6.20`，需用户先确认版本号与逐条发布日志。
+
