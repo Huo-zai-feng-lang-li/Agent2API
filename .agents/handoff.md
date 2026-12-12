@@ -1,9 +1,9 @@
 # 会话工作总结与交接摘要
 
-> 更新时间：2026-12-12　版本基线：v3.6.21（上一版 v3.6.20；功能基线 `c15c112c`）
+> 更新时间：2026-12-12　版本基线：v3.6.21（已发布，发布提交 `df69bced`；上一版 v3.6.20；功能基线 `c15c112c`）
 >
 > 当前 `main` 包含 3.6.20 发布提交 `fa24c7d2`、构建加速提交 `68ff88ec`、CI 缓存修正 `ab9e5c7f`
-> 与请求总结/追问/右侧抽屉修复 `1c7d57bd`、`c15c112c`；3.6.21 发布提交打 tag 后生效。
+> 与请求总结/追问/右侧抽屉修复 `1c7d57bd`、`c15c112c`；`v3.6.21` tag 指向发布提交 `df69bced`。
 
 ## 0. 当前接续状态
 
@@ -11,8 +11,9 @@
 - 请求详情改为**右侧**半屏抽屉；3.6.20 曾是左侧、3.6.19 是居中弹窗，安装包含本次修复的版本才能看到右侧抽屉。
 - 验证：`stats_summarize` 5 passed、`stats_ask` 5 passed；`ui-islands` typecheck/build 通过。
 - 构建加速：Windows 双 job 并行 + 仓库根 `target/` 缓存已实测；`48954095041` 冷缓存 19m01s，`48955864647` 命中缓存 12m58s。
+- `v3.6.21` Release 已发布（四份产物：Windows NSIS、Windows 服务端 exe、Linux 服务端 tar.gz、Android APK）；构建 run `48962577594` 全绿，Release 任务成功；页面：`https://github.com/Huo-zai-feng-lang-li/Agent2API/releases/tag/v3.6.21`。
 - `v3.6.20` Release 四份产物未改动。
-- 3.6.21 版本号与更新日志已获用户确认；tag 与 Release 以远程仓库为准。
+- 更新日志正文与 GitHub Release 一致；tag、Release 与安装包均指向发布提交 `df69bced`。
 - 已知边界：手机端对话没有接入 37 个助手工具（其背后是 369 个网关操作）；369 个操作没有逐个真实执行；真实模型 `tool_call → 确认卡 → 执行 → 回填` 仍未做完整端到端验证。
 - 详细方案与验证记录见 `.agents/plan-发布构建加速.md` 与 `.agents/plan-请求总结模型与追问滚动.md`。
 
