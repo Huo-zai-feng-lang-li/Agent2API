@@ -439,6 +439,7 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 - **单包插件版本变动后必须刷新 `wasm/Cargo.lock`**：只改 `wasm/<id>/Cargo.toml` 而不刷新锁文件会让 CI 的 `--locked` 检查直接失败；先跑不带 `--locked` 的 `cargo check --workspace --target wasm32-unknown-unknown` 再跑 `--locked`（`scripts/release-plugins.mjs bump` 已内置这两步）。
 - **协议库按 tag 引用插件仓库**：`desktop-tauri/src-tauri/server/Cargo.toml` 里 `agent2api-provider-protocol` 引用 `ProvidersPlugin/Agent2Providers` 的协议 tag（具体版本以该行 `tag = ...` 为准）。**只有 `crates/provider-protocol` 的跨端协议本身发生改动时**，才需要先在插件仓库打协议 tag 并更新主程序引用；日常独立 WASM 插件迭代与发版无需修改主程序这里。本地联调若需临时改协议，可用 `.cargo/config.toml` 的 `[patch]` 指向本地路径，**但绝不能把那段提交**。
 - **先看本仓库实际的工作流，别硬套 0.5 节的上游派发链路**：本仓库（fork）的 `.github/workflows/build.yml` 是自建构建 —— 推 `v*` tag 直接在本仓库的 Actions 里构建 Windows / Linux / Android 并发布到本仓库 Release，不经过 `Agent2Builder/agent2api-releases`。排查发版失败时以 `.github/workflows/` 里的实际文件与 `gh run list`（不带 `--repo`）为准；上游派发架构只在 `aimod-cc/Agent2API` 成立。
+- **fork 的 Windows 构建已拆成两个并行 job**：`windows_desktop` 与 `windows_server`，分别上传 `windows-desktop-assets` / `windows-server-assets`，Release job 用 `download-artifact` 的 `merge-multiple` 合并。工作流有 `dry_run` 输入，手动验证用 `gh workflow run build.yml --ref <branch> -f platform=windows -f dry_run=true`，只构建不发布、不会覆盖现有 Release。仓库 Actions 白名单只允许官方 / 已验证 action，勿引入第三方 action，否则 workflow 会直接 `startup_failure`。
 
 ### 8.6 发版锁文件漏刷新（rust-tests 红）
 
