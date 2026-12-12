@@ -203,9 +203,10 @@ pub(crate) async fn load_raw_value(
 
 /// 解析这次解读用哪个模型。
 ///
-/// 优先级刻意改成「这条请求自己的模型优先」：总结和继续问是在解读同一条请求，
-/// 用请求当时的模型，术语、工具调用和上下文才连贯；只有旧日志没记模型时，
-/// 才退回显式参数、助手默认模型或标题模型。
+/// 优先级：**AI 助手当前对话模型 > 调用方显式指定 > 这条请求自己的模型 >
+/// 标题总结模型**。总结和继续问是用户主动发起的解读，默认应沿用用户在
+/// 「AI 助手」里选定的对话模型；请求历史里的上游模型只作为旧日志兜底，
+/// 避免用户已经换掉某个不可用模型后，总结仍被旧模型卡住。
 pub(crate) async fn resolve_model_name(
     state: &ServerState,
     id: &str,
@@ -234,26 +235,28 @@ pub(crate) async fn resolve_model_name(
     .unwrap_or_default();
 
     pick_model_name(
-        &request_model,
-        requested_model,
         assistant_cfg.model.as_deref().unwrap_or(""),
+        requested_model,
+        &request_model,
         assistant_cfg.title_model.as_deref().unwrap_or(""),
     )
     .ok_or_else(|| {
         errors::GatewayError::bad_request(
-            "这条请求没有记录模型名，请先在「AI 助手」设置默认模型或标题总结模型",
+            "没有可用的解读模型：请先在「AI 助手」选择对话模型，或设置标题总结模型",
         )
     })
 }
 
-/// 纯函数：按优先级挑第一个非空模型名。抽出来是为了把「请求模型优先」钉进测试。
+/// 纯函数：按优先级挑第一个非空模型名。
+///
+/// 顺序即契约：助手对话模型优先，请求模型只做旧日志兜底。
 fn pick_model_name(
-    request_model: &str,
-    requested_model: &str,
     assistant_model: &str,
+    requested_model: &str,
+    request_model: &str,
     title_model: &str,
 ) -> Option<String> {
-    [request_model, requested_model, assistant_model, title_model]
+    [assistant_model, requested_model, request_model, title_model]
         .into_iter()
         .map(str::trim)
         .find(|value| !value.is_empty())
@@ -408,22 +411,22 @@ mod tests {
     }
 
     #[test]
-    fn request_model_wins_over_assistant_and_title_models() {
+    fn assistant_model_wins_over_request_model() {
         assert_eq!(
-            pick_model_name("gpt-5.2", "explicit", "assistant-model", "title-model").as_deref(),
-            Some("gpt-5.2")
+            pick_model_name("assistant-model", "explicit", "gpt-5.2", "title-model").as_deref(),
+            Some("assistant-model")
         );
     }
 
     #[test]
-    fn model_pick_falls_back_when_request_model_is_empty() {
+    fn model_pick_falls_back_when_assistant_model_is_empty() {
         assert_eq!(
-            pick_model_name("", "explicit", "assistant-model", "title-model").as_deref(),
+            pick_model_name("", "explicit", "gpt-5.2", "title-model").as_deref(),
             Some("explicit")
         );
         assert_eq!(
-            pick_model_name("  ", "", "assistant-model", "title-model").as_deref(),
-            Some("assistant-model")
+            pick_model_name("  ", "", "gpt-5.2", "title-model").as_deref(),
+            Some("gpt-5.2")
         );
         assert_eq!(
             pick_model_name("", "", "", " title-model ").as_deref(),

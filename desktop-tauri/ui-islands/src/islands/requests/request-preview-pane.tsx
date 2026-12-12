@@ -22,7 +22,9 @@ const LOAD_MORE_STEP = 20
 const TOP_SCROLL_THRESHOLD_PX = 140
 const MAX_FULL_HTML_CHARS = 96000
 const ROLE_FILTER_STORAGE_KEY = 'wb.requestPreviewRoleFilter'
-const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v5'
+// v6：总结/追问改为优先使用 AI 助手当前对话模型，旧缓存可能来自请求日志模型，
+// 主动失效一次，避免升级后仍展示旧模型生成的总结。
+const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v6'
 const SUMMARY_CACHE_LIMIT = 40
 
 type RoleFilter = 'all' | 'user' | 'assistant'
@@ -302,12 +304,13 @@ export function PreviewPane({
   const [summaryError, setSummaryError] = React.useState('')
   const [summaryCollapsed, setSummaryCollapsed] = React.useState(false)
   const [askOpen, setAskOpen] = React.useState(false)
-  const askPanelRef = React.useRef<HTMLDivElement | null>(null)
+  const summaryCardRef = React.useRef<HTMLDivElement | null>(null)
   const summarySeqRef = React.useRef(0)
 
   const anchoredKeyRef = React.useRef('')
   const prependAnchorRef = React.useRef<PrependAnchor | null>(null)
   const ignoreScrollRef = React.useRef(false)
+  const autoLoadLockRef = React.useRef(false)
   const loadingMoreRef = React.useRef(false)
   const lastScrollTopRef = React.useRef(0)
   const lastItemRef = React.useRef<HTMLDivElement | null>(null)
@@ -328,14 +331,35 @@ export function PreviewPane({
 
   React.useEffect(() => {
     if (!askOpen) return
-    const node = askPanelRef.current
-    if (!node) return
+    const node = summaryCardRef.current
+    if (!node) {
+      autoLoadLockRef.current = false
+      return
+    }
+    const container = scrollContainerRef?.current
+    let settled = false
+    const unlock = () => {
+      if (settled) return
+      settled = true
+      autoLoadLockRef.current = false
+      container?.removeEventListener('scrollend', unlock)
+    }
+    // 打开追问会把视口平滑滚到「总结 + 追问」整张卡的顶部；这段滚动不是用户
+    // 向上翻页，不能让懒加载把它当成“加载更早消息”，否则补进来的消息会把卡片推走。
+    autoLoadLockRef.current = true
     const frame = window.requestAnimationFrame(() => {
-      node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      node.scrollIntoView({ block: 'start', behavior: 'smooth' })
       node.querySelector('textarea')?.focus({ preventScroll: true })
     })
-    return () => window.cancelAnimationFrame(frame)
-  }, [askOpen])
+    // scrollend 不支持的 WebView 用定时器兜底；时长覆盖平滑滚动的尾段。
+    const timer = window.setTimeout(unlock, 1_000)
+    container?.addEventListener('scrollend', unlock, { once: true })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+      unlock()
+    }
+  }, [askOpen, scrollContainerRef])
 
   const handleRoleChange = React.useCallback((next: RoleFilter) => {
     setRoleFilter(next)
@@ -455,7 +479,7 @@ export function PreviewPane({
   )
 
   const loadMoreEarlier = React.useCallback(() => {
-    if (loadingMoreRef.current || hiddenCount <= 0) return
+    if (autoLoadLockRef.current || loadingMoreRef.current || hiddenCount <= 0) return
     const container = scrollContainerRef?.current
     loadingMoreRef.current = true
     if (container) {
@@ -523,7 +547,7 @@ export function PreviewPane({
       const currentTop = container.scrollTop
       const previousTop = lastScrollTopRef.current
       lastScrollTopRef.current = currentTop
-      if (ignoreScrollRef.current || loadingMoreRef.current) return
+      if (autoLoadLockRef.current || ignoreScrollRef.current || loadingMoreRef.current) return
       if (currentTop >= previousTop) return
       if (container.scrollHeight <= container.clientHeight + 20) return
       if (currentTop <= TOP_SCROLL_THRESHOLD_PX) {
@@ -626,6 +650,10 @@ export function PreviewPane({
                   size='xs'
                   className='rounded-full px-3'
                   onClick={() => {
+                    // 先上锁再改状态：展开卡片本身也可能触发一次滚动事件，
+                    // 不能等 effect 执行后才阻止懒加载。
+                    if (!askOpen) autoLoadLockRef.current = true
+                    else autoLoadLockRef.current = false
                     setAskOpen(prev => !prev)
                     setSummaryCollapsed(false)
                   }}
@@ -639,7 +667,7 @@ export function PreviewPane({
       </div>
 
       {(summaryLoading || summaryError || summaryEntry || askOpen) ? (
-          <div className='mb-3 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2/80 px-3.5 py-2.5 text-xs shadow-xs'>
+          <div ref={summaryCardRef} className='mb-3 scroll-mt-14 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2/80 px-3.5 py-2.5 text-xs shadow-xs'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex items-center gap-2 font-medium text-foreground'>
                 <span>{t('✨ AI 对话总结')}</span>
@@ -682,7 +710,7 @@ export function PreviewPane({
             ) : null}
 
             {askOpen && requestId && onAsk ? (
-              <div ref={askPanelRef}>
+              <div>
                 <RequestAskPanel
                   requestId={requestId}
                   rowId={rowId}

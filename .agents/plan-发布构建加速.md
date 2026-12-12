@@ -1,6 +1,6 @@
 # 发布构建加速
 
-> 状态：Windows 双 job 并行已合并（`68ff88ec`）；缓存路径修正与复测进行中。基线：v3.6.20 发布后。目标：缩短 Windows 全量 release 构建，不改变安装包内容与编译参数。
+> 状态：已完成并合并到 `main`（`ab9e5c7f`）；最终实测 Windows 双 job 12m58s。基线：v3.6.20 发布后。目标：缩短 Windows 全量 release 构建，不改变安装包内容与编译参数。
 
 ## 现状实测
 
@@ -43,6 +43,14 @@
   - cache key 改为 `*-cargo-v2-*` / `*-cargo-server-v2-*`，避免与已存在的同 key 不可变缓存冲突。
   - 清理旧 bundle 时同时清仓库根 `target/release/bundle` 与 `desktop-tauri/src-tauri/target/release/bundle`，防止缓存复用到旧安装包。
 - 下一步：在 `main` 上跑 `workflow_dispatch` + `platform=windows` + `dry_run=true` 预热并验证；缓存应明显大于 62 MB，桌面端耗时应低于 16m11s。
+
+## 最终复测（2026-12-12）
+
+- 预热 run `48954095041`（`main`，冷缓存）：成功，Windows 桌面端 19m01s、服务端 17m34s；保存 `Windows-cargo-v2-*` 976.51 MB、`Windows-cargo-server-v2-*` 567.84 MB。
+- 命中缓存 run `48955864647`（`main`，同一提交）：成功，Windows 桌面端 **12m58s**、服务端 **10m08s**，整轮 **12m58s**；两个 job 均显示 `Cache hit` 并恢复对应 v2 key，`Post 缓存` 因命中主 key 不重复保存。
+- 产物：`windows-desktop-assets` 24,676,432 字节（内含 `Agent2API_3.6.20_x64-setup.exe`），`windows-server-assets` 19,117,489 字节；`发布 GitHub Release` 按 `dry_run` 跳过，v3.6.20 Release 未变。
+- 对比 v3.6.20 的 Windows 串行约 37 分钟 / 整轮 38m32s：整轮缩短约 **25m34s**；对比旧 dry-run 16m11s：再缩短约 **3m13s**。
+- 未改产品代码、版本号、Release profile、NSIS 命令和产物命名；只改 CI 缓存路径与文档。
 
 ## 回滚
 

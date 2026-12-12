@@ -2,7 +2,7 @@ import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Button, SegmentedControl, TooltipProvider,
-  Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+  Dialog, DialogBody, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle,
   type SegmentedControlOption,
 } from '@ui'
 import { t } from '../i18n'
@@ -412,43 +412,52 @@ function RequestDetail({
   return (
     <TooltipProvider delay={160}>
       <Dialog open onOpenChange={next => { if (!next) onClose() }}>
-        <DialogContent className={REQUEST_DETAIL_DRAWER_CLASS + ' text-foreground'}>
-          <DialogHeader className='shrink-0 gap-2'>
+        <DialogContent className={REQUEST_DETAIL_DRAWER_CLASS + ' text-foreground'} showCloseButton={false}>
+          <DialogHeader className='shrink-0 gap-2 pr-5'>
             <div className='flex min-w-0 flex-1 items-center gap-2.5'>
               <DialogTitle className='truncate text-[15px] font-semibold text-foreground'>
                 {t('请求详情')}
               </DialogTitle>
               {detailRow ? <StatusSummary row={detailRow} /> : null}
             </div>
-            {canNav ? (
-              <div className='inline-flex items-center gap-1'>
-                <span className='mr-1 font-mono text-[11px] text-muted-foreground tabular-nums'>
-                  {target.index + 1} / {navEntries.length}
-                </span>
-                <Button
-                  variant='outline'
-                  size='icon-sm'
-                  type='button'
-                  disabled={target.index <= 0}
-                  onClick={() => stepTo(target.index - 1)}
-                  title={t('上一条（↑）')}
-                  aria-label={t('上一条')}
-                >
-                  <ChevronIcon dir='up' />
-                </Button>
-                <Button
-                  variant='outline'
-                  size='icon-sm'
-                  type='button'
-                  disabled={target.index >= navEntries.length - 1}
-                  onClick={() => stepTo(target.index + 1)}
-                  title={t('下一条（↓）')}
-                  aria-label={t('下一条')}
-                >
-                  <ChevronIcon dir='down' />
-                </Button>
-              </div>
-            ) : null}
+            <div className='inline-flex shrink-0 items-center gap-1'>
+              {canNav ? (
+                <>
+                  <span className='mr-1 font-mono text-[11px] text-muted-foreground tabular-nums'>
+                    {target.index + 1} / {navEntries.length}
+                  </span>
+                  <Button
+                    variant='outline'
+                    size='icon-sm'
+                    type='button'
+                    disabled={target.index <= 0}
+                    onClick={() => stepTo(target.index - 1)}
+                    title={t('上一条（↑）')}
+                    aria-label={t('上一条')}
+                  >
+                    <ChevronIcon dir='up' />
+                  </Button>
+                  <Button
+                    variant='outline'
+                    size='icon-sm'
+                    type='button'
+                    disabled={target.index >= navEntries.length - 1}
+                    onClick={() => stepTo(target.index + 1)}
+                    title={t('下一条（↓）')}
+                    aria-label={t('下一条')}
+                  >
+                    <ChevronIcon dir='down' />
+                  </Button>
+                </>
+              ) : null}
+              <DialogClose
+                render={<Button variant='outline' size='icon-sm' type='button' title={t('关闭')} aria-label={t('关闭')} />}
+              >
+                <svg viewBox='0 0 12 12' className='size-3' aria-hidden='true'>
+                  <path d='M2.5 2.5l7 7M9.5 2.5l-7 7' stroke='currentColor' strokeWidth='1.5' strokeLinecap='round' fill='none' />
+                </svg>
+              </DialogClose>
+            </div>
           </DialogHeader>
 
           <div className='flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-5 py-2.5'>
