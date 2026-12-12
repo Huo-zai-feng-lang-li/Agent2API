@@ -652,7 +652,7 @@ export function createGatewayTools(deps: GatewayDeps): {
     id: 'run_checkin_tasks_maintenance',
     label: t('执行签到 / 定时任务 / 运维维护'),
     kind: 'write',
-    desc: '执行签到、定时任务与网关运维维护：action 可选 checkin（立即批量或单账号签到，payload 可传 {id}）、set_auto_checkin（配置定时签到）、run_auto_checkin（立即执行自动签到轮次）、run_scheduled_task（立即执行指定 id 定时任务）、update_scheduled_task（配置指定 id 定时任务）、terminate_request（终止在途请求，payload 传 {id}）、clear_logs（清空运行日志）、compact_db（压缩统计数据库）、check_update（立即联网检查软件更新）。',
+    desc: '执行签到、定时任务与网关运维维护：action 可选 checkin（立即批量或单账号签到，payload 可传 {id}）、set_auto_checkin（配置定时签到）、run_auto_checkin（立即执行自动签到轮次）、run_scheduled_task（立即执行指定 id 定时任务）、update_scheduled_task（配置指定 id 定时任务）、terminate_request（终止在途请求，payload 传 {id}）、clear_logs（清空全部运行日志，工具会自动带 all=1，不要再用 run_gateway_write 猜 /api/logs 或 /api/maintenance 路径）、compact_db（压缩统计数据库）、check_update（立即联网检查软件更新）。',
     params: {
       type: 'object',
       properties: {
@@ -709,7 +709,8 @@ export function createGatewayTools(deps: GatewayDeps): {
           res = await callJson('POST', '/api/stats/requests/terminate', payload, sig)
           break
         case 'clear_logs':
-          res = await callJson('DELETE', '/api/logs', undefined, sig)
+          // 后端无筛选条件时必须显式 all=1，否则会 400 并拒绝清空。
+          res = await callJson('DELETE', '/api/logs?all=1', undefined, sig)
           break
         case 'compact_db':
           res = await callJson('POST', '/api/stats/requests/compact', {}, sig)

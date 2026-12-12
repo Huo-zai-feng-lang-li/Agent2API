@@ -18,7 +18,46 @@ const targetPath = join(root, 'desktop-tauri/ui-islands/src/islands/assistant-ga
 const checkOnly = process.argv.includes('--check')
 
 const source = readFileSync(sourcePath, 'utf8')
-const routeLines = source.split(/\r?\n/).filter(line => line.includes('.route('))
+/**
+ * 从 axum 的 `.route(` 调用中抽出完整参数体。
+ * 不能按行匹配：很多路由写成
+ *   .route(
+ *     "/api/config",
+ *     get(...).post(...),
+ *   )
+ * 按行匹配会静默漏掉它们，操作清单就永远少一截。
+ */
+function routeBodies(text) {
+  const bodies = []
+  const marker = '.route('
+  let cursor = 0
+  while ((cursor = text.indexOf(marker, cursor)) >= 0) {
+    let depth = 1
+    let quote = ''
+    let escaped = false
+    let index = cursor + marker.length
+    for (; index < text.length; index += 1) {
+      const char = text[index]
+      if (quote) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === quote) quote = ''
+        continue
+      }
+      if (char === '"' || char === "'") { quote = char; continue }
+      if (char === '(') depth += 1
+      else if (char === ')') {
+        depth -= 1
+        if (depth === 0) break
+      }
+    }
+    if (depth === 0) bodies.push(text.slice(cursor + marker.length, index))
+    cursor = index + 1
+  }
+  return bodies
+}
+const routeSource = source.split(/\n#\[cfg\(test\)\]/)[0]
+const routeLines = routeBodies(routeSource)
 const excluded = [
   /^\/api\/panel(?:\/|$)/,
   /^\/api\/assistant(?:\/|$)/,
@@ -26,8 +65,10 @@ const excluded = [
   /^\/api\/plugin-theme(?:\/|$)/,
   /^\/api\/plugins\/desktop-(?:launch|import)(?:\/|$)/,
   /^\/api\/branding\/logo(?:\/|$)/,
+  /^\/api\/logs$/, // 清空日志必须显式 all=1；由 run_checkin_tasks_maintenance 专用工具处理
   /^\/api\/logs\/download(?:\/|$)/,
   /^\/api\/logs\/(?:\{|$)/,
+  /^\/api\/maintenance\/\{\*rest\}$/, // 维护子路径由专用工具处理，避免模型猜路径
   /^\/api\/update\//,
   /^\/api\/backup\/(?:download|upload)(?:\/|$)/,
   /^\/api\/models\/test\/images(?:\/|$)/,
@@ -74,13 +115,13 @@ function pathParams(path) {
 
 const operations = []
 const seen = new Map()
-for (const line of routeLines) {
-  const pathMatch = line.match(/\.route\(\s*"([^"]+)"/)
+for (const body of routeLines) {
+  const pathMatch = body.match(/^\s*"([^"]+)"/)
   if (!pathMatch) continue
   const path = pathMatch[1]
   if (!path.startsWith('/api/')) continue
   if (excluded.some(pattern => pattern.test(path))) continue
-  const methods = [...line.matchAll(/\b(get|post|put|patch|delete|any)\s*\(/g)].map(match => match[1].toUpperCase())
+  const methods = [...body.matchAll(/\b(get|post|put|patch|delete|any)\s*\(/g)].map(match => match[1].toUpperCase())
   for (const method of [...new Set(methods)]) {
     const baseId = operationId(method, path)
     let id = baseId

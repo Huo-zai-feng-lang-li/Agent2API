@@ -142,8 +142,9 @@ export function requestError(parsed: unknown, status: number, method: string, pa
   const code = typeof detail?.code === 'string' ? detail.code
     : typeof envelope?.code === 'string' ? envelope.code : ''
   const message = describeError(raw, status)
-  // 只有路由兜底才表示接口缺失，模型和会话的业务错误也可能是 404。
-  if (status === 404 && message === `Not found: ${method} ${path}`) {
+  // 只有助手自己的接口缺失才提示“后端是旧的”。管理接口 404 可能是模型猜错路径，
+  // 原样把 `Not found: METHOD PATH` 交给模型，避免误判成版本问题。
+  if (status === 404 && message === `Not found: ${method} ${path}` && path.startsWith('/api/assistant/')) {
     return new AssistantRequestError(t('这一版网关还没有 AI 助手接口（HTTP 404）：后端还是旧的，重新编译 / 重启客户端后再试。{message}', { message }), status, 'api_not_found')
   }
   return new AssistantRequestError(message, status, code)
