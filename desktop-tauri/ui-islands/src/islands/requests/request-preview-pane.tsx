@@ -304,8 +304,10 @@ export function PreviewPane({
   const [summaryError, setSummaryError] = React.useState('')
   const [summaryCollapsed, setSummaryCollapsed] = React.useState(false)
   const [askOpen, setAskOpen] = React.useState(false)
+  const [revealCardTick, setRevealCardTick] = React.useState(0)
   const summaryCardRef = React.useRef<HTMLDivElement | null>(null)
   const summarySeqRef = React.useRef(0)
+  const revealSummaryCard = React.useCallback(() => setRevealCardTick(value => value + 1), [])
 
   const anchoredKeyRef = React.useRef('')
   const prependAnchorRef = React.useRef<PrependAnchor | null>(null)
@@ -330,7 +332,7 @@ export function PreviewPane({
   }, [requestId, requestKey])
 
   React.useEffect(() => {
-    if (!askOpen) return
+    if (!revealCardTick) return
     const node = summaryCardRef.current
     if (!node) {
       autoLoadLockRef.current = false
@@ -344,12 +346,12 @@ export function PreviewPane({
       autoLoadLockRef.current = false
       container?.removeEventListener('scrollend', unlock)
     }
-    // 打开追问会把视口平滑滚到「总结 + 追问」整张卡的顶部；这段滚动不是用户
+    // 打开总结/追问会把视口平滑滚到「总结 + 追问」整张卡的顶部；这段滚动不是用户
     // 向上翻页，不能让懒加载把它当成“加载更早消息”，否则补进来的消息会把卡片推走。
     autoLoadLockRef.current = true
     const frame = window.requestAnimationFrame(() => {
       node.scrollIntoView({ block: 'start', behavior: 'smooth' })
-      node.querySelector('textarea')?.focus({ preventScroll: true })
+      if (askOpen) node.querySelector('textarea')?.focus({ preventScroll: true })
     })
     // scrollend 不支持的 WebView 用定时器兜底；时长覆盖平滑滚动的尾段。
     const timer = window.setTimeout(unlock, 1_000)
@@ -359,7 +361,7 @@ export function PreviewPane({
       window.clearTimeout(timer)
       unlock()
     }
-  }, [askOpen, scrollContainerRef])
+  }, [revealCardTick, scrollContainerRef])
 
   const handleRoleChange = React.useCallback((next: RoleFilter) => {
     setRoleFilter(next)
@@ -376,6 +378,7 @@ export function PreviewPane({
     setSummaryLoading(true)
     setSummaryError('')
     setSummaryCollapsed(false)
+    revealSummaryCard()
     try {
       const res = await onSummarize({ id: requestId, rowId, focus: roleFilter })
       if (summarySeqRef.current !== seq) return
@@ -400,7 +403,7 @@ export function PreviewPane({
         setSummaryLoading(false)
       }
     }
-  }, [onSummarize, requestId, roleFilter, rowId, summaryCacheKey, summaryLoading])
+  }, [onSummarize, requestId, roleFilter, rowId, summaryCacheKey, summaryLoading, revealSummaryCard])
 
   React.useEffect(() => {
     anchoredKeyRef.current = ''
@@ -652,8 +655,12 @@ export function PreviewPane({
                   onClick={() => {
                     // 先上锁再改状态：展开卡片本身也可能触发一次滚动事件，
                     // 不能等 effect 执行后才阻止懒加载。
-                    if (!askOpen) autoLoadLockRef.current = true
-                    else autoLoadLockRef.current = false
+                    if (!askOpen) {
+                      autoLoadLockRef.current = true
+                      revealSummaryCard()
+                    } else {
+                      autoLoadLockRef.current = false
+                    }
                     setAskOpen(prev => !prev)
                     setSummaryCollapsed(false)
                   }}

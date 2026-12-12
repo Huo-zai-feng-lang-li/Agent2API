@@ -7,11 +7,11 @@ import { t } from '../../i18n'
 
 export const RAW_CHUNK_CHARS = 65536
 
-/** 请求详情统一使用左侧半屏抽屉：关闭按钮、遮罩点击关闭和焦点陷阱仍由 Dialog 负责。 */
+/** 请求详情统一使用右侧半屏抽屉：关闭按钮、遮罩点击关闭和焦点陷阱仍由 Dialog 负责。 */
 export const REQUEST_DETAIL_DRAWER_CLASS = [
-  'top-0 left-0 h-dvh max-h-none w-[calc(100vw-16px)] sm:w-[calc(100vw-24px)] lg:w-[min(720px,50vw)]',
-  '-translate-x-0 -translate-y-0 rounded-none border-y-0 border-l-0 border-r',
-  'data-open:slide-in-from-left-3 data-open:slide-in-from-bottom-0',
+  'top-0 right-0 left-auto h-dvh max-h-none w-[calc(100vw-16px)] sm:w-[calc(100vw-24px)] lg:w-[min(720px,50vw)]',
+  '-translate-x-0 -translate-y-0 rounded-none border-y-0 border-l border-r-0',
+  'data-open:slide-in-from-right-3 data-open:slide-in-from-bottom-0',
 ].join(' ')
 
 type ToastWindow = {
