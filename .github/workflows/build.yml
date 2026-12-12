@@ -76,9 +76,11 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+            target/
             desktop-tauri/src-tauri/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-v2-
             ${{ runner.os }}-cargo-
 
       - name: 安装 Tauri CLI 依赖
@@ -86,7 +88,9 @@ jobs:
 
       - name: 清理缓存中的旧版打包产物
         shell: pwsh
-        run: Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop-tauri/src-tauri/target/release/bundle"
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "target/release/bundle"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "desktop-tauri/src-tauri/target/release/bundle"
 
       - name: 构建 Windows 桌面端安装包 (NSIS .exe)
         working-directory: desktop-tauri
@@ -132,9 +136,11 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+            target/
             desktop-tauri/src-tauri/target/
-          key: ${{ runner.os }}-cargo-server-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-server-v2-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-server-v2-
             ${{ runner.os }}-cargo-server-
             ${{ runner.os }}-cargo-
 
@@ -179,9 +185,11 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
+            target/
             desktop-tauri/src-tauri/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('desktop-tauri/src-tauri/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-v2-
             ${{ runner.os }}-cargo-
 
       - name: 构建 Linux 服务端

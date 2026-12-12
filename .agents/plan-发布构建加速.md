@@ -1,6 +1,6 @@
 # 发布构建加速
 
-> 状态：已完成并合并到 `main`（`68ff88ec`）；基线：v3.6.20 发布后。目标：缩短 Windows 全量 release 构建，不改变安装包内容与编译参数。
+> 状态：Windows 双 job 并行已合并（`68ff88ec`）；缓存路径修正与复测进行中。基线：v3.6.20 发布后。目标：缩短 Windows 全量 release 构建，不改变安装包内容与编译参数。
 
 ## 现状实测
 
@@ -13,7 +13,7 @@
 ## 方案
 
 1. `windows` 拆成 `windows_desktop` 与 `windows_server` 两个并行 job，各自上传独立 artifact，Release 通过 `download-artifact` 合并。
-2. Windows 桌面端 / 服务端 / Linux 都使用官方 `actions/cache@v4` 缓存 Cargo registry 与 `desktop-tauri/src-tauri/target`；服务端使用独立 key，避免与桌面端互相覆盖，同时用 `Windows-cargo-` 兜底复用旧缓存。
+2. Windows 桌面端 / 服务端 / Linux 都使用官方 `actions/cache@v4` 缓存 Cargo registry 与**仓库根 `target/`**（`.cargo/config.toml` 的 `target-dir = "target"`）；服务端使用独立 key，避免与桌面端互相覆盖，同时用旧的 `Windows-cargo-` 兜底复用历史缓存。
 3. 仓库 Actions 白名单只允许 GitHub 官方与已验证 action，因此不引入 `Swatinem/rust-cache`、`sccache-action` 等第三方 action；实测第三方 action 会让 workflow 直接 `startup_failure`。
 4. Release job 改为所有平台成功才发布（手动 `workflow_dispatch` 允许按平台跳过）；新增 `dry_run` 输入，只构建不发布，便于验证。
 
@@ -33,6 +33,16 @@
   - 产物：`windows-desktop-assets`（`Agent2API_3.6.20_x64-setup.exe`，24,659,481 字节）与 `windows-server-assets`（`agent2api-server-windows-x86_64.exe`，45.25 MB）。
   - `发布 GitHub Release` 按 `dry_run` 跳过，v3.6.20 Release 未被改动（仍 4 个附件）。
 - 下一版正式 tag 后复核 Windows 两个 job 耗时与 Release 四类产物。
+
+## 缓存路径修正（2026-12-12）
+
+- 复查 Actions cache API：`Windows-cargo-server-*` 与 `Windows-cargo-*` 均只有 **62.14 MB**，`v3.6.20` tag 缓存也只有 159.39 MB；对 Rust release 构建明显偏小。
+- 根因：`.cargo/config.toml` 设置 `target-dir = "target"`（仓库根），`cargo metadata` 返回 `desktop-tauri/src-tauri/../../target`；workflow 实际缓存的是 `desktop-tauri/src-tauri/target/`，该目录几乎为空，等于只缓存了 Cargo registry。
+- 修正：
+  - 缓存路径增加仓库根 `target/`。
+  - cache key 改为 `*-cargo-v2-*` / `*-cargo-server-v2-*`，避免与已存在的同 key 不可变缓存冲突。
+  - 清理旧 bundle 时同时清仓库根 `target/release/bundle` 与 `desktop-tauri/src-tauri/target/release/bundle`，防止缓存复用到旧安装包。
+- 下一步：在 `main` 上跑 `workflow_dispatch` + `platform=windows` + `dry_run=true` 预热并验证；缓存应明显大于 62 MB，桌面端耗时应低于 16m11s。
 
 ## 回滚
 
