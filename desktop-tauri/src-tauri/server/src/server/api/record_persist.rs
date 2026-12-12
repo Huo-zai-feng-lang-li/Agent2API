@@ -172,7 +172,7 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
         context.raw_request.as_deref(),
         context.raw_response.as_deref(),
     );
-    logging::verbose(
+    logging::verbose_hot(
         "[Stats]",
         &format!(
             "记一条请求: model={} status={} {duration_ms}ms 首响={} attempts={attempts} tokens={}+{}（缓存 {}）",

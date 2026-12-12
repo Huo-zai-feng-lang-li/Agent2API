@@ -276,6 +276,10 @@ pub fn log_with_level(tag: &str, text: &str, level: &str) {
 
 /// 调试日志：只有开关打开时才入库（对应 Node 版 verbose()）。
 /// 控制台始终输出，方便排障时用普通启动也能看到细节。
+///
+/// 想「一行都别写」的热路径调用点用 [`verbose_hot`]；这里的控制台输出是有意
+/// 保留的：签到失败、凭证维护失败这类低频排障信息只有开详细日志才入库，
+/// 控制台再哑掉，排障就只剩「什么都没有」。
 pub fn verbose(tag: &str, text: &str) {
     console_line(tag, text);
     if !is_verbose() {
@@ -296,6 +300,19 @@ pub fn verbose(tag: &str, text: &str) {
         data: None,
         ts: None,
     }));
+}
+
+/// 热路径的调试日志：**先判开关**，关着时连 stderr 都不碰。
+///
+/// 只给「每请求必过」的那几个调用点（请求入口、收尾记账、协议收尾帧）：
+/// `console_line` 每次都要打 stderr 并加锁写文件，这两笔系统调用在热路径上是
+/// 纯浪费。其余低频排障日志继续用 [`verbose`] —— 把那些也一起改哑，等于用
+/// 「签到失败 / 凭证维护失败看不到」换每请求几十微秒，不划算。
+pub fn verbose_hot(tag: &str, text: &str) {
+    if !is_verbose() {
+        return;
+    }
+    verbose(tag, text);
 }
 
 /// 结构化事件上报（对应 Node 版 logEvent）。

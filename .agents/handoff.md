@@ -8,6 +8,8 @@
 ## 0. 当前接续状态
 
 - 3.6.21 发布提交包含以下修复：总结/追问优先复用「AI 助手」当前对话模型；总结缓存升到 `v6` 失效旧结果；点击「AI 总结」或「继续问」都会把「总结 + 追问」整张卡滚到顶部，并在程序滚动期间锁住懒加载，避免旧请求把卡片顶走；请求详情关闭按钮与上/下条按钮统一为 `outline` 同组样式。
+- **3.6.21 之后追加修复（工作区未发布）**：总结/追问卡改为与筛选栏共用吸顶容器，删除 `scrollIntoView`，对话再长、懒加载补多少历史卡片都固定在 `DialogBody` 顶部可见；卡片限高 `62vh` 并内部滚动，打开追问时自动收起总结正文，输入框始终可见。详见 `.agents/plan-总结追问卡吸顶.md`。
+- **3.6.22 发布内容（准备中）**：上述吸顶修复 + 请求链路第一批性能优化（`verbose_hot` 热路径、下行 `TCP_NODELAY`、8 条固定 SQL `prepare_cached`、转发 body `mem::take`、启动预热路由快照、server release `opt-level=3`）。审计与验证见 `.agents/audit-2026-12-12-性能-请求链路.md`、`.agents/plan-性能修复.md`；`cargo check`、`cargo test --lib`（补栈 984/0）、`cargo check --release`、`ui-islands` typecheck/build 均通过。
 - 请求详情改为**右侧**半屏抽屉；3.6.20 曾是左侧、3.6.19 是居中弹窗，安装包含本次修复的版本才能看到右侧抽屉。
 - 验证：`stats_summarize` 5 passed、`stats_ask` 5 passed；`ui-islands` typecheck/build 通过。
 - 构建加速：Windows 双 job 并行 + 仓库根 `target/` 缓存已实测；`48954095041` 冷缓存 19m01s，`48955864647` 命中缓存 12m58s。

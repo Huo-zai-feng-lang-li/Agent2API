@@ -69,6 +69,29 @@ pub(super) use raw::{
     upsert_raw,
 };
 
+/// 执行一条**固定** SQL（走连接内建的语句缓存）。
+///
+/// 热路径上一请求要跑十来条固定语句，`Connection::execute` 每次都重新 prepare
+/// （解析 + 编译）；`prepare_cached` 把编译结果存在连接上复用。只给**字符串
+/// 字面量**用：动态拼 WHERE 的查询每条都不同，丢进缓存只会把有用的一条顶出去。
+fn exec_cached(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<usize> {
+    conn.prepare_cached(sql)?.execute(params)
+}
+
+/// [`exec_cached`] 的读版本（单行查询）。
+fn query_cached<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    decode: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.prepare_cached(sql)?.query_row(params, decode)
+}
+
 /// `requests` 的列顺序（所有 SELECT 都按这个顺序取，`decode_request` 依赖它；
 /// 不写 `SELECT *` 是为了「加列时读侧要显式跟上」这件事在 diff 里可见）
 ///
@@ -892,7 +915,7 @@ pub(super) fn insert_started_request(
     source: &super::RequestSource,
     is_test: bool,
 ) -> rusqlite::Result<bool> {
-    let existing: i64 = conn.query_row(
+    let existing: i64 = query_cached(conn,
         "SELECT COUNT(*) FROM requests WHERE id = ?1 AND status = 0",
         params![id],
         |row| row.get(0),
@@ -910,7 +933,7 @@ pub(super) fn insert_started_request(
     // 那一段的测试行看起来与真实流量一样
     // client（来源客户端）同一理由：它在入口解析请求头那一刻就定稿了，
     // 进行中行也应带上 —— 等收尾再补会让列表里「客户端」列在转发期间空一格
-    conn.execute(
+    exec_cached(conn,
         "INSERT INTO requests (id, ts, model, client_model, client_reasoning, status, \
          phase, phase_started_at, is_test, client, api_key_id, api_key_name, api_key_source, \
          client_evidence, client_protocol, downstream_request_id) \
@@ -934,7 +957,7 @@ pub(super) fn finish_stale_running(
     cutoff: i64,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    conn.execute(
+    exec_cached(conn,
         "UPDATE requests SET status = 408, error = '网关重启或流中断，请求未能完成', \
          duration_ms = MAX(?2 - ts, 0), attempts = 1, \
          attempt_details = '[]', sensitive_hits = '[]', privacy_hits = '[]', phase = '', phase_started_at = NULL \
@@ -968,7 +991,7 @@ pub(super) fn finish_running_request(
     error: &str,
     now: i64,
 ) -> rusqlite::Result<usize> {
-    conn.execute(
+    exec_cached(conn,
         "UPDATE requests SET status = 408, error = ?2, duration_ms = MAX(?3 - ts, 0), \
          attempts = MAX(attempts, 1), phase = '', phase_started_at = NULL \
          WHERE id = ?1 AND status = 0",
@@ -1002,7 +1025,7 @@ pub(super) fn update_running_progress(
         crate::server::core::upstream::usage::clamp_request_id(&progress.downstream_request_id);
     let upstream_request_id =
         crate::server::core::upstream::usage::clamp_request_id(&progress.upstream_request_id);
-    conn.execute(
+    exec_cached(conn,
         "UPDATE requests SET provider = ?2, account_id = ?3, account_name = ?4, \
          upstream_model = ?5, upstream_reasoning = ?6, attempts = ?7, first_response_ms = ?8, \
          attempt_details = ?9, sensitive_hits = ?10, phase = ?11, phase_started_at = ?12, \
@@ -1054,7 +1077,7 @@ pub(super) fn update_running_request(
     if entry.id.is_empty() {
         return Ok(0);
     }
-    conn.execute(
+    exec_cached(conn,
         "UPDATE requests SET ts = ?2, model = ?3, account_id = ?4, account_name = ?5, status = ?6, \
          duration_ms = ?7, first_response_ms = ?8, attempts = ?9, error = ?10, prompt_tokens = ?11, \
          completion_tokens = ?12, total_tokens = ?13, cache_read_tokens = ?14, provider = ?15, \
@@ -1120,7 +1143,7 @@ pub(super) fn update_running_request(
 }
 
 pub(super) fn terminal_record_exists(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
-    conn.query_row(
+    query_cached(conn,
         "SELECT EXISTS(SELECT 1 FROM requests WHERE id = ?1 AND status <> 0) \
          AND NOT EXISTS(SELECT 1 FROM requests WHERE id = ?1 AND status = 0)",
         params![id], |row| row.get(0),
@@ -1136,7 +1159,7 @@ pub(super) fn terminal_record_exists(conn: &Connection, id: &str) -> rusqlite::R
 /// 而 DDL 的默认值（`''` / `NULL`）就是那个值 —— 走 DEFAULT 比显式写一遍更不容易
 /// 漂移（写入侧将来加字段时不会漏掉这两列）。
 pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlite::Result<()> {
-    conn.execute(
+    exec_cached(conn,
         "INSERT INTO requests (id, ts, model, account_id, account_name, status, duration_ms, \
          first_response_ms, attempts, error, prompt_tokens, completion_tokens, total_tokens, \
          cache_read_tokens, provider, client_model, upstream_model, attempt_details, \

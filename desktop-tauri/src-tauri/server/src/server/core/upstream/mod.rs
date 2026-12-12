@@ -502,9 +502,13 @@ impl UpstreamService {
             vision_compat::RequestVision::capture(&request.body)?
         } else { None };
         let route_vision = vision.clone();
+        // 选路闭包要 `'static`（`blocking::run` 把它丢到阻塞池），model 名因此
+        // 再取一份小的：`route_model` 本体要留给下面 `prompt_request` 的兜底
+        // （那里原先从 `request.body` 再读一次），不能连所有权一起交出去。
+        let routing_model = route_model.clone();
         let routing = if let Some(resumed) = &resumed_vision { resumed.routing.clone() } else {
             crate::server::core::blocking::run(move || {
-                route_context::RequestRouting::capture_request_with_vision(&route_model, &route_store, &route_body, route_scope.as_ref(), ignore_route,
+                route_context::RequestRouting::capture_request_with_vision(&routing_model, &route_store, &route_body, route_scope.as_ref(), ignore_route,
                     route_vision.as_ref().map(|vision| &vision.settings))
             }).await??
         };
@@ -515,7 +519,12 @@ impl UpstreamService {
         // 于是「连接数」与去重槽位共享同一条生命周期，不会有第二条释放路径。
         let mut connections = ConnectionGuard::new(self.connections.clone());
         // 对话统一向上游请求流式；Images 保留独立的请求形态。
-        let mut upstream_body = request.body.clone();
+        //
+        // 这里**接管** body 而不是再克隆一份：`mem::take` 之后 `request.body`
+        // 变成 Null，而它在下面确实再无读点（唯一一处 model 兜底已由上面的
+        // `route_model` 承担）。选路那份 body 仍是一份克隆 —— 它要进
+        // `blocking::run` 的 `'static` 闭包，借不进去。
+        let mut upstream_body = std::mem::take(&mut request.body);
         let compact_route = super::compact_routing::take_route(&mut upstream_body);
         // 标题路由的痕迹同样在发送前摘掉；它与压缩互斥（一条请求最多命中一层）。
         let title_route = super::title_routing::take_route(&mut upstream_body);
@@ -622,7 +631,7 @@ impl UpstreamService {
             );
             crate::server::core::prompt::rules::Request {
                 client: if evidence.client_id.is_empty() { "other".into() } else { evidence.client_id },
-                model: request.body.get("model").and_then(Value::as_str).unwrap_or("").into(),
+                model: route_model.clone(),
             }
         });
         let prompt = config.prompt_plan().with_request(&prompt_request);

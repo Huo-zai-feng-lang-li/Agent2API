@@ -247,7 +247,14 @@ pub(super) async fn serve(bound: Bound, shared: Arc<Shared>, guard: TaskGuard) {
         recovery: AcceptRecovery::default(),
     }
     // Axum为TapIo保留Addr的ConnectInfo实现；依旧向原handler提供SocketAddr。
-    .tap_io(|_: &mut tokio::net::TcpStream| {});
+    //
+    // 顺手关掉 Nagle：这是**下行**方向（网关 → 客户端）唯一的套接字，
+    // 流式响应每片只有几十到几百字节，攒包 + 延迟 ACK 会让「一个字一个字蹦」
+    // 的观感变成「一小撮一小撮蹦」（典型 0–40 ms 的停顿）。只动发包时机，
+    // 不改一个字节；上行（reqwest）默认已经开了 nodelay。
+    .tap_io(|stream: &mut tokio::net::TcpStream| {
+        let _ = stream.set_nodelay(true);
+    });
     let result = axum::serve(
         socket,
         router.into_make_service_with_connect_info::<SocketAddr>(),

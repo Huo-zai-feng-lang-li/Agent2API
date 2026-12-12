@@ -157,7 +157,7 @@ pub async fn chat_completions(
             return error.payload_response();
         }
     };
-    logging::verbose(
+    logging::verbose_hot(
         "[Model]",
         &format!(
             "← {method} {path} model={} stream={stream} msgs={message_count} bytes={} ua={user_agent}",

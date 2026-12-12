@@ -280,7 +280,7 @@ async fn responses_endpoint_inner(
         }
     };
     let user_agent = pipeline::user_agent_of(&headers);
-    logging::verbose(
+    logging::verbose_hot(
         "[Model]",
         &format!(
             "← POST {path} model={} stream={stream} bytes={} ua={user_agent}",
@@ -515,7 +515,7 @@ pub async fn messages_endpoint(
         }
     };
     let user_agent = pipeline::user_agent_of(&headers);
-    logging::verbose(
+    logging::verbose_hot(
         "[Model]",
         &format!(
             "← POST {path} model={} stream={stream} bytes={} ua={user_agent}",

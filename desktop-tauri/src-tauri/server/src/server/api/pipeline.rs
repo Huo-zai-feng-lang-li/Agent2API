@@ -910,7 +910,7 @@ impl futures::Stream for RecordingStream {
                 // 收尾帧识别：命中即说明客户端接下来随时可能断开，那属于正常收尾
                 if let Some(scan) = &mut this.terminal {
                     if scan.push(bytes) {
-                        logging::verbose(
+                        logging::verbose_hot(
                             "[Stats]",
                             "已下发协议收尾帧：此后客户端断开按正常收尾记账",
                         );

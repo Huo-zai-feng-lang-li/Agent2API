@@ -790,6 +790,16 @@ impl ServerState {
         // （与 auto_checkin 同一理由）保证从非 tokio 上下文调用也能进入全局运行时。
         core::scheduled_tasks::spawn(state.store.clone(), state.update.clone());
         core::account_warmup::spawn(state.store.clone(), state.upstream.clone());
+        // 预热路由快照：首份快照是**懒构建**的（读全表密文行 + 解密全部凭证 +
+        // 规则推导，见 `account_store/snapshot.rs` 的 `routing_snapshot`），落在
+        // 第一个请求上会平白慢一截，账号越多越明显。这里先建一次，让首个请求
+        // 直接命中缓存。失败没有后果（首请求仍会按原路径再建），所以忽略结果。
+        crate::spawn_task({
+            let store = state.store.clone();
+            async move {
+                let _ = store.routing_snapshot();
+            }
+        });
         core::task_plugins::spawn_scheduler();
         core::upstream_versions::spawn();
         state.advertisements.warm_up();

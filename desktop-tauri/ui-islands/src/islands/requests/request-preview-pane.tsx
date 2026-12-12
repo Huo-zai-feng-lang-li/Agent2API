@@ -304,18 +304,29 @@ export function PreviewPane({
   const [summaryError, setSummaryError] = React.useState('')
   const [summaryCollapsed, setSummaryCollapsed] = React.useState(false)
   const [askOpen, setAskOpen] = React.useState(false)
-  const [revealCardTick, setRevealCardTick] = React.useState(0)
   const summaryCardRef = React.useRef<HTMLDivElement | null>(null)
   const summarySeqRef = React.useRef(0)
-  const revealSummaryCard = React.useCallback(() => setRevealCardTick(value => value + 1), [])
 
   const anchoredKeyRef = React.useRef('')
   const prependAnchorRef = React.useRef<PrependAnchor | null>(null)
   const ignoreScrollRef = React.useRef(false)
   const autoLoadLockRef = React.useRef(false)
+  const autoLoadUnlockTimerRef = React.useRef(0)
   const loadingMoreRef = React.useRef(false)
   const lastScrollTopRef = React.useRef(0)
   const lastItemRef = React.useRef<HTMLDivElement | null>(null)
+
+  // 总结/追问卡改为吸顶悬浮后不再需要程序滚动；但展开或收起会改变上方内容高度，
+  // 浏览器滚动锚定可能补一次 scroll 事件，短暂锁住懒加载避免被误判成“用户向上翻页”。
+  const lockAutoLoadBriefly = React.useCallback(() => {
+    autoLoadLockRef.current = true
+    window.clearTimeout(autoLoadUnlockTimerRef.current)
+    autoLoadUnlockTimerRef.current = window.setTimeout(() => {
+      autoLoadLockRef.current = false
+    }, 600)
+  }, [])
+
+  React.useEffect(() => () => window.clearTimeout(autoLoadUnlockTimerRef.current), [])
 
   const summaryCacheKey = requestId ? `${requestId}:${roleFilter}` : ''
 
@@ -331,37 +342,17 @@ export function PreviewPane({
     setAskOpen(false)
   }, [requestId, requestKey])
 
+  // 追问框展开后可吸顶直接看到输入框，不需要再把它滚进视口。
   React.useEffect(() => {
-    if (!revealCardTick) return
-    const node = summaryCardRef.current
-    if (!node) {
-      autoLoadLockRef.current = false
-      return
-    }
-    const container = scrollContainerRef?.current
-    let settled = false
-    const unlock = () => {
-      if (settled) return
-      settled = true
-      autoLoadLockRef.current = false
-      container?.removeEventListener('scrollend', unlock)
-    }
-    // 打开总结/追问会把视口平滑滚到「总结 + 追问」整张卡的顶部；这段滚动不是用户
-    // 向上翻页，不能让懒加载把它当成“加载更早消息”，否则补进来的消息会把卡片推走。
-    autoLoadLockRef.current = true
+    if (!askOpen) return
     const frame = window.requestAnimationFrame(() => {
-      node.scrollIntoView({ block: 'start', behavior: 'smooth' })
-      if (askOpen) node.querySelector('textarea')?.focus({ preventScroll: true })
+      const card = summaryCardRef.current
+      // 卡片自身可能超高（窗口很矮或总结被手动展开），把卡片内部滚到底保证输入框可见。
+      if (card) card.scrollTop = card.scrollHeight
+      card?.querySelector('textarea')?.focus({ preventScroll: true })
     })
-    // scrollend 不支持的 WebView 用定时器兜底；时长覆盖平滑滚动的尾段。
-    const timer = window.setTimeout(unlock, 1_000)
-    container?.addEventListener('scrollend', unlock, { once: true })
-    return () => {
-      window.cancelAnimationFrame(frame)
-      window.clearTimeout(timer)
-      unlock()
-    }
-  }, [revealCardTick, scrollContainerRef])
+    return () => window.cancelAnimationFrame(frame)
+  }, [askOpen])
 
   const handleRoleChange = React.useCallback((next: RoleFilter) => {
     setRoleFilter(next)
@@ -378,7 +369,7 @@ export function PreviewPane({
     setSummaryLoading(true)
     setSummaryError('')
     setSummaryCollapsed(false)
-    revealSummaryCard()
+    lockAutoLoadBriefly()
     try {
       const res = await onSummarize({ id: requestId, rowId, focus: roleFilter })
       if (summarySeqRef.current !== seq) return
@@ -403,7 +394,7 @@ export function PreviewPane({
         setSummaryLoading(false)
       }
     }
-  }, [onSummarize, requestId, roleFilter, rowId, summaryCacheKey, summaryLoading, revealSummaryCard])
+  }, [lockAutoLoadBriefly, onSummarize, requestId, roleFilter, rowId, summaryCacheKey, summaryLoading])
 
   React.useEffect(() => {
     anchoredKeyRef.current = ''
@@ -613,8 +604,9 @@ export function PreviewPane({
 
   return (
     <div className='min-w-0'>
-      {/* DialogBody 顶部自带 18px 内边距，抵消后筛选栏上下留白一致 */}
-      <div className='sticky -top-4 z-10 -mx-5 -mt-[18px] mb-2 border-b border-hairline bg-surface/92 px-5 pt-3 pb-1 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
+      {/* 筛选栏与总结/追问卡共用一个吸顶容器：卡片不再放在对话流上方，
+          对话滚到任何位置（含懒加载补进来的更早消息）卡片都保持可见。 */}
+      <div className='sticky -top-4 z-20 -mx-5 -mt-[18px] mb-2 border-b border-hairline bg-surface/92 px-5 pt-3 pb-2 backdrop-blur-md shadow-[0_4px_16px_-10px_rgba(0,0,0,0.45)]'>
         <div className='flex flex-wrap items-center justify-between gap-2.5'>
           {hasStructured ? (
             <SegmentedControl
@@ -653,16 +645,11 @@ export function PreviewPane({
                   size='xs'
                   className='rounded-full px-3'
                   onClick={() => {
-                    // 先上锁再改状态：展开卡片本身也可能触发一次滚动事件，
-                    // 不能等 effect 执行后才阻止懒加载。
-                    if (!askOpen) {
-                      autoLoadLockRef.current = true
-                      revealSummaryCard()
-                    } else {
-                      autoLoadLockRef.current = false
-                    }
-                    setAskOpen(prev => !prev)
-                    setSummaryCollapsed(false)
+                    const opening = !askOpen
+                    lockAutoLoadBriefly()
+                    setAskOpen(opening)
+                    // 追问优先：展开追问时收起总结正文，保证输入框始终在卡片可见范围内。
+                    if (opening) setSummaryCollapsed(true)
                   }}
                 >
                   {askOpen ? t('收起继续问') : t('继续问')}
@@ -671,10 +658,12 @@ export function PreviewPane({
             </div>
           ) : null}
         </div>
-      </div>
 
-      {(summaryLoading || summaryError || summaryEntry || askOpen) ? (
-          <div ref={summaryCardRef} className='mb-3 scroll-mt-14 rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2/80 px-3.5 py-2.5 text-xs shadow-xs'>
+        {(summaryLoading || summaryError || summaryEntry || askOpen) ? (
+          <div
+            ref={summaryCardRef}
+            className='mt-2 max-h-[min(62vh,560px)] overflow-y-auto overscroll-contain rounded-lg border border-primary/25 bg-gradient-to-b from-primary/10 to-surface-2 px-3.5 py-2.5 text-xs shadow-xs'
+          >
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex items-center gap-2 font-medium text-foreground'>
                 <span>{t('✨ AI 对话总结')}</span>
@@ -728,6 +717,7 @@ export function PreviewPane({
             ) : null}
           </div>
         ) : null}
+      </div>
 
       {body?.liveLocal === true ? (
         <div className='mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[11.5px] text-subtle'>

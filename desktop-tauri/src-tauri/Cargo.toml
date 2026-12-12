@@ -235,3 +235,11 @@ codegen-units = 8
 lto = "thin"
 opt-level = "s"
 strip = true
+
+# 网关本体（转发进程）按**速度**编译，而不是跟着上面的体积档走。
+# 它的热路径全是 JSON 解析/序列化、SSE 逐帧解析与字节处理，这些代码在
+# `opt-level = "s"` 下典型损失 15–30% CPU：单请求体感不出来，并发吞吐差距明显。
+# 只覆盖这一个包 —— 桌面外壳与其余 workspace 成员继续按体积优化，安装包体积
+# 只受网关二进制影响（几 MB 量级）。
+[profile.release.package.agent2api-server]
+opt-level = 3

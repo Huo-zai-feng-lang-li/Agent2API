@@ -282,7 +282,7 @@ async fn handle_generate(
         };
 
     let user_agent = pipeline::user_agent_of(&headers);
-    logging::verbose(
+    logging::verbose_hot(
         "[Model]",
         &format!(
             "← POST {safe_path} model={} stream={stream} sse={is_sse} bytes={} ua={user_agent}",
