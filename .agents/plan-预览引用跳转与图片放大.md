@@ -183,3 +183,8 @@
 
 - `npm --prefix desktop-tauri/mobile run build`（含 `tsc --noEmit`）通过，产物含新逻辑。
 - 桌面端 `npm --prefix desktop-tauri/ui-islands run build` 通过。
+
+## 最新修复（3.6.23）
+
+- Responses 协议 `input[]` 消息常不带 `type:"message"`，原扫描只看 type 导致图片全漏；改为「有 role + content 即按消息处理」，补单测 `collects_responses_message_without_type`。
+- 文本模型收到多模态 content 不报错也不返回，总结/追问挂到总超时；改为带图首试 75 秒（追问 45 秒），超时或 4xx 拒收后按模型记住「无视觉」并回退纯文本，返回 `imagesDroppedReason`，桌面与移动端分别提示「超时/不支持视觉」。
