@@ -48,7 +48,7 @@ type SharedWindow = {
   workbuddyDesktop?: {
     getStatsRequestDetail?: (query: { rowId?: number; id?: string; ts?: number }) => Promise<unknown>
     getStatsRequestRaw(id: string, rowId?: number): Promise<unknown>
-    summarizeStatsRequest?: (payload: { id: string; rowId?: number; model?: string; focus?: string }) => Promise<unknown>
+    summarizeStatsRequest?: (payload: { id: string; rowId?: number; model?: string; focus?: string; scope?: string }) => Promise<unknown>
     askStatsRequest?: (payload: AskPayload) => Promise<unknown>
     getDebugTraffic(id: string): Promise<unknown>
     terminateStatsRequest(id: string): Promise<unknown>
@@ -496,7 +496,21 @@ function RequestDetail({
                     onSummarize={(payload) => {
                       const fn = api().summarizeStatsRequest
                       if (!fn) return Promise.reject(new Error(t('当前版本暂不支持 AI 总结')))
-                      return fn(payload) as Promise<{ summary?: string; model?: string; resolvedModel?: string }>
+                      return fn(payload) as Promise<{
+                        summary?: string
+                        model?: string
+                        resolvedModel?: string
+                        scope?: 'auto' | 'lite' | 'standard' | 'extended' | 'full'
+                        budgetChars?: number
+                        usedChars?: number
+                        totalTurns?: number
+                        keptTurns?: number
+                        omittedTurns?: number
+                        degraded?: boolean
+                        images?: number
+                        imagesSkipped?: number
+                        imagesDropped?: boolean
+                      }>
                     }}
                     onAsk={(payload) => {
                       const fn = api().askStatsRequest

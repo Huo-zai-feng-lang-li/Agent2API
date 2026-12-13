@@ -323,7 +323,23 @@ export function summarizeRequest(payload: {
   rowId?: number
   model?: string
   focus?: 'all' | 'user' | 'assistant'
-}): Promise<{ success: boolean; summary: string; model?: string; resolvedModel?: string }> {
+  /** 服务端档位；缺省 auto（全文），只有小窗口模型才需要显式传更小的档。 */
+  scope?: 'auto' | 'lite' | 'standard' | 'extended' | 'full'
+}): Promise<{
+  success: boolean
+  summary: string
+  model?: string
+  resolvedModel?: string
+  usedChars?: number
+  totalTurns?: number
+  keptTurns?: number
+  omittedTurns?: number
+  degraded?: boolean
+  images?: number
+  imagesSkipped?: number
+  imagesDropped?: boolean
+  imagesDroppedReason?: string
+}> {
   return apiCall('/api/stats/requests/summarize', {
     method: 'POST',
     body: payload,
@@ -344,6 +360,10 @@ export type AskAnswer = {
   citations?: AskCitation[]
   model?: string
   resolvedModel?: string
+  images?: number
+  imagesSkipped?: number
+  imagesDropped?: boolean
+  imagesDroppedReason?: string
 }
 
 export function askRequest(payload: {

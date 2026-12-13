@@ -30,7 +30,7 @@ use crate::server::{
     ServerState,
 };
 
-use super::stats_transcript::{Focus, Transcript};
+use super::stats_transcript::{Focus, SummaryScope, Transcript, TranscriptImage};
 
 /// 4000 是给「强制思考」模型留的余量：低档思考仍会先消耗一部分输出额度，
 /// 1200 会在【关键动作】中途被截断。提示词只要求 500 字，实际不会用满。
@@ -38,6 +38,29 @@ const SUMMARY_MAX_TOKENS: u32 = 4_000;
 /// 解读请求的总时限。低思考等级下正常 10–30 秒完成；超过这个时间还没回，
 /// 继续等只会让界面一直转圈，直接给可重试的错误。
 const COMPLETE_TIMEOUT: Duration = Duration::from_secs(60);
+/// 带图首试的时限。文本模型收到多模态 content 常常既不报错也不返回，一直挂到
+/// 总超时；带图先只等这么久，超了就按「这个模型吃不下图」去掉图片重试。
+const IMAGE_ATTEMPT_TIMEOUT_SECS: u64 = 75;
+
+/// 已确认吃不下图的模型（同一进程内记住，避免每次都白等一轮）。
+fn no_vision_models() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+pub(super) fn model_accepts_images(model: &str) -> bool {
+    no_vision_models()
+        .lock()
+        .map(|set| !set.contains(model))
+        .unwrap_or(true)
+}
+
+pub(super) fn remember_no_vision(model: &str) {
+    if let Ok(mut set) = no_vision_models().lock() {
+        set.insert(model.to_string());
+    }
+}
 
 const SUMMARIZE_PROMPT_ALL: &str = "\
 你是 API 请求日志的对话分析助手。请阅读给出的对话与工具调用记录，输出结构化中文总结。
@@ -103,8 +126,15 @@ pub async fn stats_request_summarize(State(state): State<ServerState>, body: Byt
         .unwrap_or("all")
         .trim()
         .to_string();
+    // 缺省「自动」：整段对话一次读完，超上游窗口再逐级退档。
+    let scope = payload
+        .get("scope")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .trim()
+        .to_string();
 
-    match summarize_impl(&state, &id, row_id, &requested_model, &focus).await {
+    match summarize_impl(&state, &id, row_id, &requested_model, &focus, &scope).await {
         Ok(value) => ok_json(value),
         Err(error) => error.into_response(),
     }
@@ -116,6 +146,7 @@ async fn summarize_impl(
     row_id: Option<i64>,
     requested_model: &str,
     focus: &str,
+    scope_raw: &str,
 ) -> Result<Value, errors::GatewayError> {
     let raw_value = load_raw_value(state, id, row_id).await?;
     let req_raw = raw_value
@@ -134,8 +165,9 @@ async fn summarize_impl(
         ));
     }
     let focus = Focus::parse(focus);
-    let prompt_input = transcript.render_for_summary(focus);
-    if prompt_input.trim().is_empty() {
+    let mut scope = SummaryScope::parse(scope_raw);
+    let mut render = transcript.render_for_summary(focus, scope);
+    if render.text.trim().is_empty() {
         return Err(errors::GatewayError::bad_request(
             "当前筛选视角下没有可总结的对话文本",
         ));
@@ -148,14 +180,55 @@ async fn summarize_impl(
         Focus::All => SUMMARIZE_PROMPT_ALL,
     };
 
-    let (summary, resolved_model) = complete_json(
-        state,
-        &model,
-        system_prompt,
-        vec![json!({ "role": "user", "content": prompt_input })],
-        SUMMARY_MAX_TOKENS,
-    )
-    .await?;
+    // 上游上下文超限时逐级退档重试：自动档一次读全文，超窗口就退 Full →
+    // Extended → Standard，Lite 到底。只认上下文类报错，鉴权/限流不重试。
+    let images = transcript.images.clone();
+    let mut with_images = !images.is_empty() && model_accepts_images(&model);
+    let mut images_dropped = !images.is_empty() && !with_images;
+    let mut images_dropped_reason = if images_dropped { Some("unsupported") } else { None };
+    let mut degraded = false;
+    let (summary, resolved_model) = loop {
+        let content = summary_content(&render.text, &images, with_images);
+        let attempt_timeout = if with_images {
+            scope.budget().timeout_secs.min(IMAGE_ATTEMPT_TIMEOUT_SECS)
+        } else {
+            scope.budget().timeout_secs
+        };
+        let result = complete_json(
+            state,
+            &model,
+            system_prompt,
+            vec![json!({ "role": "user", "content": content })],
+            SUMMARY_MAX_TOKENS,
+            attempt_timeout,
+        )
+        .await;
+        match result {
+            Ok(value) => break value,
+            // 模型不认图（或上游拒收多模态）：退回纯文本再来一次，总结本身不受影响。
+            // 只对 400/415/422 这类「内容不合法」重试；鉴权、限流重试也没用。
+            Err(error) if with_images && rejects_images(&error) => {
+                remember_no_vision(&model);
+                with_images = false;
+                images_dropped = true;
+                images_dropped_reason = Some("unsupported");
+            }
+            // 文本模型收到图片时经常既不报错也不返回，只能等超时。这种也去掉图片重试，
+            // 并记住这个模型，免得下一条总结再白等一轮。
+            Err(error) if with_images && error.status_code == 504 => {
+                remember_no_vision(&model);
+                with_images = false;
+                images_dropped = true;
+                images_dropped_reason = Some("timeout");
+            }
+            Err(error) if scope != SummaryScope::Lite && looks_like_context_overflow(&error.message) => {
+                scope = scope.smaller();
+                degraded = true;
+                render = transcript.render_for_summary(focus, scope);
+            }
+            Err(error) => return Err(error),
+        }
+    };
 
     Ok(json!({
         "success": true,
@@ -163,7 +236,79 @@ async fn summarize_impl(
         "model": model,
         "resolvedModel": resolved_model,
         "focus": focus_key(focus),
+        "scope": scope.key(),
+        "budgetChars": scope.budget().body_chars,
+        "usedChars": render.chars,
+        "totalTurns": render.total_turns,
+        "keptTurns": render.kept_turns,
+        "omittedTurns": render.omitted_turns,
+        "degraded": degraded,
+        "images": if with_images { images.len() } else { 0 },
+        "imagesSkipped": transcript.images_skipped,
+        "imagesDropped": images_dropped,
+        "imagesDroppedReason": images_dropped_reason,
     }))
+}
+
+/// 总结消息的 content：有图就给多模态数组（Chat 形态，由网关按上游协议转换），
+/// 没图保持纯字符串 —— 文本模型不该收到一个空数组。
+fn summary_content(text: &str, images: &[TranscriptImage], with_images: bool) -> Value {
+    let hint = format!(
+        "【图片附件】按出现顺序附上对话里最近的 {} 张图片（相同图片只附一次）；正文里的「[图片]」占位只表示原位置，未随附的图片没有画面。",
+        images.len()
+    );
+    content_with_images(text, images, with_images, &hint)
+}
+
+/// 多模态 content 的公共拼装：正文 + 说明 + 逐张图片块。
+///
+/// 「继续问」与「总结」共用，保证两边给出的图片说明格式一致；`hint` 由调用方
+/// 决定怎么描述这批图（总结是「最近 N 张」，追问要额外提醒可能对不上引用）。
+pub(super) fn content_with_images(
+    text: &str,
+    images: &[TranscriptImage],
+    with_images: bool,
+    hint: &str,
+) -> Value {
+    if !with_images || images.is_empty() {
+        return Value::String(text.to_string());
+    }
+    let mut parts = Vec::with_capacity(images.len() * 2 + 2);
+    parts.push(json!({ "type": "text", "text": text }));
+    parts.push(json!({ "type": "text", "text": hint }));
+    for (index, image) in images.iter().enumerate() {
+        let from = if image.role == "assistant" { "助手回复" } else { "用户消息" };
+        parts.push(json!({ "type": "text", "text": format!("图片 {}（{}）", index + 1, from) }));
+        parts.push(json!({ "type": "image_url", "image_url": { "url": image.data_uri } }));
+    }
+    Value::Array(parts)
+}
+
+/// 上游是否在说「这个内容我不收」——只有这类错误去掉图片重试才有意义。
+pub(super) fn rejects_images(error: &errors::GatewayError) -> bool {
+    matches!(error.status_code, 400 | 415 | 422) && !looks_like_context_overflow(&error.message)
+}
+
+/// 上下文超限在不同上游的文案不一样；只命中这些关键词才降档重试。
+fn looks_like_context_overflow(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    [
+        "context length",
+        "context_length",
+        "context-length",
+        "context window",
+        "maximum context",
+        "too many tokens",
+        "token limit",
+        "prompt is too long",
+        "input is too long",
+        "exceeds the maximum",
+        "上下文长度",
+        "请求过长",
+        "输入过长",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn focus_key(focus: Focus) -> &'static str {
@@ -273,6 +418,7 @@ pub(crate) async fn complete_json(
     system_prompt: &str,
     messages: Vec<Value>,
     max_tokens: u32,
+    timeout_secs: u64,
 ) -> Result<(String, String), errors::GatewayError> {
     let mut all_messages = Vec::with_capacity(messages.len() + 1);
     all_messages.push(json!({ "role": "system", "content": system_prompt }));
@@ -291,8 +437,10 @@ pub(crate) async fn complete_json(
 
     let resolved_model = super::request_prepare::resolve_model(state, &mut body, None).await?;
     let telemetry = Arc::new(RequestTelemetry::new());
+    // 超时跟着输入档位走：长输入预填更慢，统一 60 秒会在「加大/尽量全」上假超时。
+    let timeout = Duration::from_secs(timeout_secs.max(COMPLETE_TIMEOUT.as_secs()));
     let outcome = tokio::time::timeout(
-        COMPLETE_TIMEOUT,
+        timeout,
         state.upstream().forward_assistant(ForwardRequest {
             body,
             stream: false,

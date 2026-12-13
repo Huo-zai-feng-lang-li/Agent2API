@@ -21,6 +21,10 @@ export type AskAnswer = {
   citations?: AskCitation[]
   model?: string
   resolvedModel?: string
+  images?: number
+  imagesSkipped?: number
+  imagesDropped?: boolean
+  imagesDroppedReason?: string
 }
 
 export type AskPayload = {
@@ -34,6 +38,9 @@ type StoredTurn = {
   q: string
   a: string
   citations: AskCitation[]
+  images: number
+  dropped: boolean
+  droppedReason: string
   ts: number
 }
 
@@ -56,6 +63,9 @@ function normalizeTurns(value: unknown): StoredTurn[] {
       a: turn.a,
       ts: typeof turn.ts === 'number' ? turn.ts : 0,
       citations: Array.isArray(turn.citations) ? turn.citations.filter(isCitation) : [],
+      images: typeof turn.images === 'number' ? turn.images : 0,
+      dropped: turn.dropped === true,
+      droppedReason: typeof turn.droppedReason === 'string' ? turn.droppedReason : '',
     }))
     .slice(-MAX_TURNS)
 }
@@ -109,11 +119,14 @@ export function RequestAskPanel({
   rowId,
   requestKey,
   onAsk,
+  onJumpToCitation,
 }: {
   requestId: string
   rowId?: number
   requestKey: string
   onAsk: (payload: AskPayload) => Promise<AskAnswer>
+  /** 有回调时引用 chip 变成可点：跳到预览里对应的那条原文。 */
+  onJumpToCitation?: (citation: AskCitation) => void
 }) {
   const seqRef = React.useRef(0)
   const threadRef = React.useRef<HTMLDivElement | null>(null)
@@ -161,7 +174,10 @@ export function RequestAskPanel({
       const citations = Array.isArray(result?.citations)
         ? result.citations.filter(isCitation)
         : []
-      const next = [...turns, { q: text, a: answer, citations, ts: Date.now() }].slice(-MAX_TURNS)
+      const images = typeof result?.images === 'number' ? result.images : 0
+      const dropped = result?.imagesDropped === true
+      const droppedReason = typeof result?.imagesDroppedReason === 'string' ? result.imagesDroppedReason : ''
+      const next = [...turns, { q: text, a: answer, citations, images, dropped, droppedReason, ts: Date.now() }].slice(-MAX_TURNS)
       setTurns(next)
       writeThread(requestId, next)
       setQuestion('')
@@ -206,19 +222,43 @@ export function RequestAskPanel({
               <div className='rounded-md border border-hairline bg-surface px-2.5 py-2 text-xs leading-relaxed text-foreground/95 whitespace-pre-wrap break-words'>
                 {turn.a}
               </div>
+              {turn.images > 0 || turn.dropped ? (
+                <div className='flex flex-wrap items-center gap-1 text-[10.5px] text-muted-foreground'>
+                  {turn.images > 0 ? <span>{t('含 {n} 张图', { n: turn.images })}</span> : null}
+                  {turn.dropped
+                    ? <span>{turn.droppedReason === 'timeout'
+                      ? t('图片响应超时，已改用纯文本')
+                      : t('图片未随附（模型不支持视觉）')}</span>
+                    : null}
+                </div>
+              ) : null}
               {turn.citations.length ? (
                 <div className='flex flex-wrap items-center gap-1'>
                   <span className='text-[10.5px] text-muted-foreground'>{t('参考')}</span>
-                  {turn.citations.map((citation, citationIndex) => (
-                    <span
-                      key={`${citation.index}:${citationIndex}`}
-                      title={citation.excerpt || ''}
-                      className='max-w-full truncate rounded border border-border bg-surface px-1.5 py-0.5 text-[10.5px] text-muted-foreground'
-                    >
-                      {citation.label || t('第 {n} 条', { n: citation.index })}
-                      {citation.tool ? ` · ${citation.tool}` : ''}
-                    </span>
-                  ))}
+                  {turn.citations.map((citation, citationIndex) => {
+                    const text = citation.label || t('第 {n} 条', { n: citation.index })
+                    const label = citation.tool ? `${text} · ${citation.tool}` : text
+                    const chipClass = 'max-w-full truncate rounded border border-border bg-surface px-1.5 py-0.5 text-[10.5px] text-muted-foreground'
+                    if (!onJumpToCitation) {
+                      return (
+                        <span key={`${citation.index}:${citationIndex}`} title={citation.excerpt || ''} className={chipClass}>
+                          {label}
+                        </span>
+                      )
+                    }
+                    return (
+                      <button
+                        key={`${citation.index}:${citationIndex}`}
+                        type='button'
+                        title={citation.excerpt || ''}
+                        aria-label={t('跳到第 {n} 条原文', { n: citation.index })}
+                        className={`${chipClass} cursor-pointer transition-colors hover:border-primary/45 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50`}
+                        onClick={() => onJumpToCitation(citation)}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
                 </div>
               ) : null}
             </div>

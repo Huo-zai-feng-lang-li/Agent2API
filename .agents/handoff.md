@@ -10,6 +10,11 @@
 - 3.6.21 发布提交包含以下修复：总结/追问优先复用「AI 助手」当前对话模型；总结缓存升到 `v6` 失效旧结果；点击「AI 总结」或「继续问」都会把「总结 + 追问」整张卡滚到顶部，并在程序滚动期间锁住懒加载，避免旧请求把卡片顶走；请求详情关闭按钮与上/下条按钮统一为 `outline` 同组样式。
 - **3.6.21 之后追加修复（工作区未发布）**：总结/追问卡改为与筛选栏共用吸顶容器，删除 `scrollIntoView`，对话再长、懒加载补多少历史卡片都固定在 `DialogBody` 顶部可见；卡片限高 `62vh` 并内部滚动，打开追问时自动收起总结正文，输入框始终可见。详见 `.agents/plan-总结追问卡吸顶.md`。
 - **3.6.22 发布内容（准备中）**：上述吸顶修复 + 请求链路第一批性能优化（`verbose_hot` 热路径、下行 `TCP_NODELAY`、8 条固定 SQL `prepare_cached`、转发 body `mem::take`、启动预热路由快照、server release `opt-level=3`）。审计与验证见 `.agents/audit-2026-12-12-性能-请求链路.md`、`.agents/plan-性能修复.md`；`cargo check`、`cargo test --lib`（补栈 984/0）、`cargo check --release`、`ui-islands` typecheck/build 均通过。
+- **3.6.22 追加（工作区未发布）**：请求日志「继续问」的参考条改为可点跳转（按编号+角色认条目，摘要兜底，必要时切回「全部」并按需抬高懒加载，落点高亮 1.8s）；预览里的 `.cv-img` 支持点击放大（portal 遮罩，Esc / 点任意处关闭，打开时锁详情滚动）。计划与验证见 `.agents/plan-预览引用跳转与图片放大.md`；`ui-islands` typecheck/build 通过，四语补译 + 词典重建。
+- **3.6.22 再追加（工作区未发布）**：AI 总结默认改为「自动（全文）」——整段对话不截断塞入，上游报上下文超限时逐级退档重试（Auto → Full → Extended → Standard → Lite），并放大超时到 240s；界面保留「自动/精简/标准/尽量全」四档手动控件，卡片显示「已读 N 字 · 覆盖 X/Y 条 · 省略 M 条 /（全文）」。`cargo test --lib stats_transcript` 14 passed（含全文不截断用例）、`ui-islands` typecheck/build 通过。详见同一份 plan 的「读取档位」段。
+- **3.6.22 图片追加（工作区未发布）**：总结直接带图，不做转述——新增 `stats_transcript/images.rs` 按顺序收集内联 data URI（当时上限 6 张、单张 ≤2MB 字符、合计 ≤6MB，后由下条改为最近 8 张），总结消息改多模态数组，400/415/422 时自动退成纯文本重试；响应回传 `images / imagesSkipped / imagesDropped`，卡片显示「含 N 张图」。`stats_transcript` 17 passed、前端 build 通过。
+- **3.6.22 多图追加（工作区未发布）**：长会话图片改为「最近的优先 + 同图去重 + 上限 6→8 张」，总大小仍卡 6MB；输出按原顺序，正文占位不乱。提示语同步为「最近的 N 张（相同图片只附一次）」，跳过原因补「超出数量」。`stats_transcript` 19 passed。
+- **3.6.22 追问带图（工作区未发布）**：`stats_ask` 复用 `Transcript::build` 的图片（不重复解析），只带最近 3 张、单张 ≤1.5M 字、合计 ≤2M 字，且仅当证据里出现「[图片]」时；content 改多模态，与总结共用 `content_with_images`，400/415/422 去图重试一次；响应回传 `images/imagesSkipped/imagesDropped`，面板显示「含 N 张图」。`stats_` 31 passed。
 - 请求详情改为**右侧**半屏抽屉；3.6.20 曾是左侧、3.6.19 是居中弹窗，安装包含本次修复的版本才能看到右侧抽屉。
 - 验证：`stats_summarize` 5 passed、`stats_ask` 5 passed；`ui-islands` typecheck/build 通过。
 - 构建加速：Windows 双 job 并行 + 仓库根 `target/` 缓存已实测；`48954095041` 冷缓存 19m01s，`48955864647` 命中缓存 12m58s。
@@ -265,3 +270,13 @@
 - 已在 `ci/build-speed` 分支 dry-run 验证：run `48946492479`，Windows 桌面 16m11s、服务端 14m39s 并行，整轮 16m11s；Release 按 dry_run 跳过，v3.6.20 Release 未改动。
 - 加速提交已合并到 `main`：`68ff88ec`；`v3.6.20` 安装包不包含这次 CI 改动，下一次打 tag 才会生效。
 - 仅改 `.github/workflows/build.yml`，未改版本号、未改 release profile、未改产物命名；回滚该文件即可。
+- **3.6.22 三端对齐（工作区未发布）**：移动端（PWA/APK 同源）补齐预览交互——内联图缩略图+全屏放大、引用 chip 可点跳转并高亮、总结/追问显示「已读/覆盖/含图」；档位选择只在桌面端（窄屏取舍，接口已支持）。构建产物 `ui/m/mobile.js`、`ui/sw.js` 已更新。
+
+## 10. 2026-12-13 请求日志图片能力端到端验证（工作区未提交）
+
+- 隔离实例：`AGENT2API_PROXY_HOME=%TEMP%\agent2api-e2e`、端口 3066、`AGENT2API_HOST=127.0.0.1`；未碰 `~/.agent2api` 与 3065。临时库副本里的管理员被重置为测试账号，隧道自启已关。
+- 真机验证通过：带图请求预览 7 张缩略图；点图全屏放大、点任意处/Esc 关闭；AI 总结默认「自动」读全文（58,032 字、112/112 条、全文）；追问回答生成 12 个引用 chip，点击后滚动到目标并高亮（scrollTop 550→55）。
+- 修 1：Responses 协议的 `input[]` 消息常常不带 `type=message`，原扫描只看 type，导致图片全漏（接口 `images:0`）。改为「有 role + content 即按消息处理」，补单测 `collects_responses_message_without_type`。
+- 修 2：文本模型收到多模态 content 会一直挂到总超时，总结/追问直接 504。改为带图首试只等 75 秒（追问 45 秒），超时后记住该模型「吃不下图」并退回纯文本重试；返回 `imagesDroppedReason`（unsupported / timeout），界面显示「图片响应超时，已改用纯文本」。实测：首次总结 117 秒成功、二次 27 秒（不再等图）；无图请求总结仍 200。
+- 验证：`cargo test --lib` 992 passed / 2 failed，两个失败均为既有的 `native_gateway_*` 栈溢出基线；`stats_` 32 条全过；桌面/移动/i18n 重建通过；`scan.mjs --check` 3462 条缺译基线未增加。
+- 未验证：真正支持视觉的模型下「图片随附」正面路径（当前路由的 glm-5.3-flash 实测拒收图片）；移动端 PWA 端到端只做了构建，未跑点击。

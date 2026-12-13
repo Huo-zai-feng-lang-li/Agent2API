@@ -16,6 +16,8 @@ type MobileTurn = {
   role: 'user' | 'assistant' | 'system'
   label: string
   text: string
+  /** 内联图（data URI）。外链不内联：手机端拿不到账号上下文时抓图容易失败、也费流量。 */
+  images: string[]
 }
 
 const FILTER_OPTIONS: ReadonlyArray<{ id: RoleFilter; label: string }> = [
@@ -53,6 +55,41 @@ function extractTextFromContent(content: unknown): string {
     }
   }
   return parts.join('\n')
+}
+
+/** 从一条消息的 content 里摘出可直接显示的内联图（data URI），顺序与出现顺序一致。 */
+function extractImagesFromContent(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  const out: string[] = []
+  const push = (value: unknown) => {
+    if (typeof value === 'string' && value.startsWith('data:image/')) out.push(value)
+  }
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue
+    const obj = item as Record<string, unknown>
+    const kind = String(obj.type || '')
+    if (kind === 'image_url') {
+      const url = obj.image_url
+      if (typeof url === 'string') push(url)
+      else if (url && typeof url === 'object') push((url as Record<string, unknown>).url)
+    } else if (kind === 'image') {
+      const source = obj.source as Record<string, unknown> | undefined
+      if (source && source.type === 'base64' && typeof source.data === 'string' && source.data) {
+        const media = typeof source.media_type === 'string' ? source.media_type : 'image/png'
+        push(`data:${media};base64,${source.data}`)
+      }
+    } else if (kind === 'input_image') {
+      push(obj.image_url)
+    }
+    const inline = (obj.inlineData || obj.inline_data) as Record<string, unknown> | undefined
+    if (inline && typeof inline.data === 'string' && inline.data) {
+      const mime = typeof inline.mimeType === 'string'
+        ? inline.mimeType
+        : typeof inline.mime_type === 'string' ? inline.mime_type : 'image/png'
+      push(`data:${mime};base64,${inline.data}`)
+    }
+  }
+  return out
 }
 
 function extractSseOrJsonReply(rawText: string): string {
@@ -108,7 +145,8 @@ function parseLightweightTurns(raw: RequestRawBody): MobileTurn[] {
         const msg = m as Record<string, unknown>
         const roleRaw = String(msg.role || 'user').toLowerCase()
         const text = extractTextFromContent(msg.content)
-        if (!text) return
+        const images = extractImagesFromContent(msg.content)
+        if (!text && !images.length) return
         const role: MobileTurn['role'] =
           roleRaw === 'assistant' ? 'assistant' : roleRaw === 'system' || roleRaw === 'developer' ? 'system' : 'user'
         turns.push({
@@ -116,21 +154,63 @@ function parseLightweightTurns(raw: RequestRawBody): MobileTurn[] {
           role,
           label: role === 'user' ? '用户' : role === 'assistant' ? '助手' : '系统',
           text,
+          images,
         })
       })
     } else if (typeof req.input === 'string' && req.input.trim()) {
-      turns.push({ id: 'req-input', role: 'user', label: '用户', text: req.input.trim() })
+      turns.push({ id: 'req-input', role: 'user', label: '用户', text: req.input.trim(), images: [] })
     }
   } catch { /* ignore */ }
 
   const reply = extractSseOrJsonReply(raw.responseBody || '')
   if (reply) {
-    turns.push({ id: 'res-0', role: 'assistant', label: '助手回复', text: reply })
+    turns.push({ id: 'res-0', role: 'assistant', label: '助手回复', text: reply, images: [] })
   }
   return turns
 }
 
-const mobileSummaryCache = new Map<string, { summary: string; model?: string }>()
+/** 总结结果：正文 + 这次读了多少、带了几张图，卡片上要如实说清。 */
+type MobileSummary = {
+  summary: string
+  model?: string
+  usedChars?: number
+  totalTurns?: number
+  keptTurns?: number
+  omittedTurns?: number
+  degraded?: boolean
+  images?: number
+  imagesSkipped?: number
+  imagesDropped?: boolean
+  imagesDroppedReason?: string
+}
+
+const mobileSummaryCache = new Map<string, MobileSummary>()
+
+/** 引用摘要与气泡正文都可能被截断或转义过，比对前统一去掉空白与转义换行。 */
+function normalizeForMatch(text: string): string {
+  return text.replace(/\\[nrt]/g, '').replace(/\s+/g, '').toLowerCase()
+}
+
+/**
+ * 引用序号来自服务端对 transcript 的编号（含工具轮），手机端这份是轻量解析出的
+ * 消息列表 —— 两边未必一一对应。先按「角色 + 摘要」认，认不上再按序号+角色兜底，
+ * 都认不上返回 -1，由调用方提示，不硬跳到错的条目。
+ */
+function resolveCitationTurn(citation: AskCitation, turns: MobileTurn[]): number {
+  const wanted = normalizeForMatch(citation.excerpt || '').slice(0, 40)
+  const roleOk = (turn: MobileTurn) => {
+    if (citation.role === 'user') return turn.role === 'user'
+    if (citation.role === 'assistant') return turn.role === 'assistant'
+    return true
+  }
+  if (wanted) {
+    const hit = turns.findIndex(turn => roleOk(turn) && normalizeForMatch(turn.text).includes(wanted))
+    if (hit >= 0) return hit
+  }
+  const direct = citation.index - 1
+  if (turns[direct] && roleOk(turns[direct])) return direct
+  return -1
+}
 
 const ASK_CACHE_KEY = 'wb.reqThreads.mobile.v1'
 const ASK_CACHE_LIMIT = 12
@@ -142,6 +222,10 @@ type MobileAskTurn = {
   q: string
   a: string
   citations: AskCitation[]
+  /** 这次回答随附了几张图；`dropped` 表示上游不认多模态、已退成纯文本。 */
+  images: number
+  dropped: boolean
+  droppedReason: string
   ts: number
 }
 
@@ -171,6 +255,9 @@ function readMobileAskThread(requestId: string): MobileAskTurn[] {
             q: turn.q,
             a: turn.a,
             ts: typeof turn.ts === 'number' ? turn.ts : 0,
+            images: typeof turn.images === 'number' ? turn.images : 0,
+            dropped: turn.dropped === true,
+            droppedReason: typeof turn.droppedReason === 'string' ? turn.droppedReason : '',
             citations: Array.isArray(turn.citations)
               ? turn.citations.filter(isAskCitation)
               : [],
@@ -227,7 +314,7 @@ export function RequestConversationPreview({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
 
   const [summaryLoading, setSummaryLoading] = useState(false)
-  const [summaryData, setSummaryData] = useState<{ summary: string; model?: string } | null>(null)
+  const [summaryData, setSummaryData] = useState<MobileSummary | null>(null)
   const [summaryError, setSummaryError] = useState('')
   const seqRef = useRef(0)
 
@@ -239,6 +326,13 @@ export function RequestConversationPreview({
   const askSeqRef = useRef(0)
   const askThreadRef = useRef<HTMLDivElement | null>(null)
   const askCardRef = useRef<HTMLDivElement | null>(null)
+
+  // 图片放大与引用跳转：手机端没有 hover，只能点击；跳转要等目标渲染出来再滚。
+  const [zoomImage, setZoomImage] = useState<{ src: string; alt: string } | null>(null)
+  const [flashTurnId, setFlashTurnId] = useState('')
+  const [pendingJumpId, setPendingJumpId] = useState('')
+  const turnRefs = useRef(new Map<string, HTMLDivElement>())
+  const flashTimerRef = useRef(0)
 
   const cacheKey = `${requestId}:${roleFilter}`
 
@@ -300,6 +394,41 @@ export function RequestConversationPreview({
     return turns.filter(t => t.role === roleFilter)
   }, [turns, roleFilter])
 
+  const jumpToCitation = (citation: AskCitation) => {
+    const hit = resolveCitationTurn(citation, turns)
+    if (hit < 0) {
+      store.toast('这一条不在当前预览里（可能已截断或未加载）', 'danger')
+      return
+    }
+    const target = turns[hit]
+    if (roleFilter !== 'all' && target.role !== roleFilter) setRoleFilter('all')
+    // 目标可能被折叠或未渲染：先展开，等这一帧渲染完再由下面的 effect 滚动。
+    setExpandedIds(prev => ({ ...prev, [target.id]: true }))
+    setPendingJumpId(target.id)
+  }
+
+  useEffect(() => {
+    if (!pendingJumpId) return
+    const node = turnRefs.current.get(pendingJumpId)
+    if (!node) return
+    setPendingJumpId('')
+    node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    setFlashTurnId(pendingJumpId)
+    window.clearTimeout(flashTimerRef.current)
+    flashTimerRef.current = window.setTimeout(() => setFlashTurnId(''), 1600)
+  }, [pendingJumpId, visibleTurns])
+
+  useEffect(() => () => window.clearTimeout(flashTimerRef.current), [])
+
+  useEffect(() => {
+    if (!zoomImage) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setZoomImage(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [zoomImage])
+
   const handleSummarize = async () => {
     if (summaryLoading) return
     const seq = ++seqRef.current
@@ -308,7 +437,19 @@ export function RequestConversationPreview({
     try {
       const res = await summarizeRequest({ id: requestId, rowId, focus: roleFilter })
       if (seqRef.current !== seq) return
-      const entry = { summary: res.summary, model: res.resolvedModel || res.model }
+      const entry: MobileSummary = {
+        summary: res.summary,
+        model: res.resolvedModel || res.model,
+        usedChars: res.usedChars,
+        totalTurns: res.totalTurns,
+        keptTurns: res.keptTurns,
+        omittedTurns: res.omittedTurns,
+        degraded: res.degraded === true,
+        images: res.images,
+        imagesSkipped: res.imagesSkipped,
+        imagesDropped: res.imagesDropped === true,
+        imagesDroppedReason: res.imagesDroppedReason,
+      }
       mobileSummaryCache.set(cacheKey, entry)
       setSummaryData(entry)
     } catch (err) {
@@ -347,7 +488,10 @@ export function RequestConversationPreview({
       const citations = Array.isArray(res?.citations)
         ? res.citations.filter(isAskCitation)
         : []
-      const next = [...askTurns, { q: text, a: answer, citations, ts: Date.now() }].slice(
+      const images = typeof res?.images === 'number' ? res.images : 0
+      const dropped = res?.imagesDropped === true
+      const droppedReason = typeof res?.imagesDroppedReason === 'string' ? res.imagesDroppedReason : ''
+      const next = [...askTurns, { q: text, a: answer, citations, images, dropped, droppedReason, ts: Date.now() }].slice(
         -ASK_MAX_TURNS,
       )
       setAskTurns(next)
@@ -427,6 +571,31 @@ export function RequestConversationPreview({
               {summaryData.summary}
             </div>
           ) : null}
+          {summaryData ? (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 6,
+                fontSize: 11,
+                color: 'var(--fc-text-tertiary)',
+              }}
+            >
+              {typeof summaryData.usedChars === 'number' ? <span>已读 {summaryData.usedChars.toLocaleString()} 字</span> : null}
+              {typeof summaryData.keptTurns === 'number' && typeof summaryData.totalTurns === 'number'
+                ? <span>覆盖 {summaryData.keptTurns}/{summaryData.totalTurns} 条</span>
+                : null}
+              {summaryData.omittedTurns ? <span>省略 {summaryData.omittedTurns} 条</span> : null}
+              {summaryData.degraded ? <span>上游上下文超限，已自动降档</span> : null}
+              {summaryData.images ? <span>含 {summaryData.images} 张图</span> : null}
+              {summaryData.imagesDropped
+                ? <span>{summaryData.imagesDroppedReason === 'timeout' ? '图片响应超时，已改用纯文本' : '图片未随附（模型不支持视觉）'}</span>
+                : null}
+              {!summaryData.imagesDropped && summaryData.imagesSkipped
+                ? <span>{summaryData.imagesSkipped} 张图未随附（外链、过大或超出数量）</span>
+                : null}
+            </div>
+          ) : null}
 
           {askOpen ? (
             <div
@@ -488,16 +657,27 @@ export function RequestConversationPreview({
                       >
                         {turn.a}
                       </div>
+                      {turn.images > 0 || turn.dropped ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 10.5, color: 'var(--fc-text-tertiary)' }}>
+                          {turn.images > 0 ? <span>含 {turn.images} 张图</span> : null}
+                          {turn.dropped
+                            ? <span>{turn.droppedReason === 'timeout' ? '图片响应超时，已改用纯文本' : '图片未随附（模型不支持视觉）'}</span>
+                            : null}
+                        </div>
+                      ) : null}
                       {turn.citations.length ? (
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
                           <span style={{ fontSize: 10.5, color: 'var(--fc-text-tertiary)' }}>参考</span>
                           {turn.citations.map((citation, citationIndex) => (
-                            <span
+                            <button
                               key={`${citation.index}:${citationIndex}`}
+                              type='button'
                               title={citation.excerpt || ''}
+                              onClick={() => jumpToCitation(citation)}
                               style={{
                                 fontSize: 10.5,
                                 color: 'var(--fc-text-secondary)',
+                                background: 'transparent',
                                 border: '1px solid var(--fc-divider)',
                                 borderRadius: 999,
                                 padding: '2px 7px',
@@ -505,11 +685,12 @@ export function RequestConversationPreview({
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
+                                cursor: 'pointer',
                               }}
                             >
                               {citation.label || `第 ${citation.index} 条`}
                               {citation.tool ? ` · ${citation.tool}` : ''}
-                            </span>
+                            </button>
                           ))}
                         </div>
                       ) : null}
@@ -587,8 +768,19 @@ export function RequestConversationPreview({
                 return (
                   <div
                     key={turn.id}
+                    ref={node => {
+                      if (node) turnRefs.current.set(turn.id, node)
+                      else turnRefs.current.delete(turn.id)
+                    }}
                     className='fc-inner-block'
-                    style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                      outline: flashTurnId === turn.id ? '2px solid var(--fc-primary)' : 'none',
+                      outlineOffset: 2,
+                      transition: 'outline-color 200ms ease',
+                    }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <TonalChip tone={tone}>{turn.label}</TonalChip>
@@ -621,6 +813,27 @@ export function RequestConversationPreview({
                     >
                       {clipped.text}
                     </div>
+                    {turn.images.length ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {turn.images.map((src, imageIndex) => (
+                          <img
+                            key={`${turn.id}:${imageIndex}`}
+                            src={src}
+                            alt={`图片 ${imageIndex + 1}`}
+                            loading='lazy'
+                            onClick={() => setZoomImage({ src, alt: `图片 ${imageIndex + 1}` })}
+                            style={{
+                              width: 96,
+                              height: 96,
+                              objectFit: 'cover',
+                              borderRadius: 8,
+                              border: '1px solid var(--fc-divider)',
+                              cursor: 'zoom-in',
+                            }}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 )
               })}
@@ -629,6 +842,43 @@ export function RequestConversationPreview({
         </>
       )}
 
+      {zoomImage ? (
+        <div
+          role='dialog'
+          aria-modal='true'
+          aria-label='图片预览'
+          onClick={() => setZoomImage(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(0, 0, 0, 0.82)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <img
+            src={zoomImage.src}
+            alt={zoomImage.alt}
+            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+          />
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 24,
+              left: 0,
+              right: 0,
+              textAlign: 'center',
+              fontSize: 12,
+              color: 'rgba(255, 255, 255, 0.75)',
+            }}
+          >
+            点击任意处或按 Esc 关闭
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

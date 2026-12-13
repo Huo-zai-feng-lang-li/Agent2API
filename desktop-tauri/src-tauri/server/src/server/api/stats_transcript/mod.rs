@@ -9,6 +9,7 @@
 //! 进程内，会扩大敏感数据的驻留面；而单次解析是线性的，配合调用方的大小上限
 //! 足够快。这里选择「每次现解析」，把隐私边界放在请求生命周期内。
 
+mod images;
 mod parse;
 
 use std::collections::BTreeSet;
@@ -23,6 +24,120 @@ pub(crate) const ASK_BODY_CHARS: usize = 5_000;
 const TURN_TEXT_CHARS: usize = 2_000;
 const TOOL_ARGS_CHARS: usize = 600;
 const TOOL_RESULT_CHARS: usize = 600;
+
+/// 「AI 总结」读多少原文。
+///
+/// 默认 `Auto`：把整段对话一次塞进去，不再头尾截断；只有上游报上下文超限时
+/// 才逐级退档（Full → Extended → Standard → Lite）重试，用户不需要先选。
+/// 档位同时决定单条消息与工具结果的裁剪上限 —— 只放大总预算、单条不放大，
+/// 长会话里的关键长结果照样会被腰斩。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SummaryScope {
+    Auto,
+    Lite,
+    Standard,
+    Extended,
+    Full,
+}
+
+pub(crate) struct SummaryBudget {
+    pub body_chars: usize,
+    pub action_chars: usize,
+    pub turn_text_chars: usize,
+    pub tool_args_chars: usize,
+    pub tool_result_chars: usize,
+    pub timeout_secs: u64,
+}
+
+impl SummaryScope {
+    /// 未知值按 `Auto`：用户装完默认就是「全文」，不需要先做选择。
+    pub(crate) fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "lite" => Self::Lite,
+            "standard" => Self::Standard,
+            "extended" => Self::Extended,
+            "full" => Self::Full,
+            _ => Self::Auto,
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Lite => "lite",
+            Self::Standard => "standard",
+            Self::Extended => "extended",
+            Self::Full => "full",
+        }
+    }
+
+    /// 上游报上下文超限时降一档重试，Lite 到底为止。
+    pub(crate) fn smaller(self) -> Self {
+        match self {
+            Self::Auto => Self::Full,
+            Self::Full => Self::Extended,
+            Self::Extended => Self::Standard,
+            Self::Standard | Self::Lite => Self::Lite,
+        }
+    }
+
+    pub(crate) fn budget(self) -> SummaryBudget {
+        match self {
+            // 不设上限的「全文」：8M 字符远超 12 MiB 报文里能解析出的对话文本，
+            // 等价于整段塞入；真的超窗口时靠 complete 的降档重试兜底。
+            Self::Auto => SummaryBudget {
+                body_chars: 8_000_000,
+                action_chars: 24_000,
+                turn_text_chars: 40_000,
+                tool_args_chars: 10_000,
+                tool_result_chars: 10_000,
+                timeout_secs: 240,
+            },
+            Self::Lite => SummaryBudget {
+                body_chars: SUMMARY_BODY_CHARS,
+                action_chars: SUMMARY_ACTION_INDEX_CHARS,
+                turn_text_chars: TURN_TEXT_CHARS,
+                tool_args_chars: TOOL_ARGS_CHARS,
+                tool_result_chars: TOOL_RESULT_CHARS,
+                timeout_secs: 60,
+            },
+            Self::Standard => SummaryBudget {
+                body_chars: 40_000,
+                action_chars: 4_000,
+                turn_text_chars: 6_000,
+                tool_args_chars: 1_500,
+                tool_result_chars: 2_000,
+                timeout_secs: 90,
+            },
+            Self::Extended => SummaryBudget {
+                body_chars: 120_000,
+                action_chars: 8_000,
+                turn_text_chars: 10_000,
+                tool_args_chars: 3_000,
+                tool_result_chars: 4_000,
+                timeout_secs: 120,
+            },
+            Self::Full => SummaryBudget {
+                body_chars: 300_000,
+                action_chars: 12_000,
+                turn_text_chars: 20_000,
+                tool_args_chars: 6_000,
+                tool_result_chars: 6_000,
+                timeout_secs: 150,
+            },
+        }
+    }
+}
+
+/// 渲染结果 + 覆盖度：界面要能说清「这次读了多少、漏了多少条」。
+pub(crate) struct SummaryRender {
+    pub text: String,
+    pub total_turns: usize,
+    pub kept_turns: usize,
+    pub omitted_turns: usize,
+    pub chars: usize,
+}
+
 const ASK_TURN_TEXT_CHARS: usize = 1_400;
 const ASK_TOOL_ARGS_CHARS: usize = 500;
 const ASK_TOOL_RESULT_CHARS: usize = 500;
@@ -99,6 +214,16 @@ pub(crate) struct Turn {
     pub tool_results: Vec<String>,
 }
 
+/// 一张可以随总结一起送出的图片。
+///
+/// 只存 data URI：外链在多数上游要二次抓取、容易过期，扫描阶段直接算「跳过」。
+#[derive(Clone, Debug)]
+pub(crate) struct TranscriptImage {
+    /// `user` / `assistant`，用来提示模型这张图出自谁。
+    pub role: &'static str,
+    pub data_uri: String,
+}
+
 impl Turn {
     fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.tool_calls.is_empty() && self.tool_results.is_empty()
@@ -136,11 +261,16 @@ pub(crate) struct Transcript {
     pub turns: Vec<Turn>,
     pub request_chars: usize,
     pub response_chars: usize,
+    /// 报文里的图片（按出现顺序，已按体积与数量裁剪）。
+    pub images: Vec<TranscriptImage>,
+    /// 因为外链 / 超大 / 超过张数而没带上的图片数量。
+    pub images_skipped: usize,
 }
 
 impl Transcript {
     pub(crate) fn build(request_body: &str, response_body: &str) -> Self {
         let mut turns = Vec::new();
+        let scanned = images::scan(request_body, response_body);
         if !request_body.trim().is_empty() {
             parse::parse_request(request_body, &mut turns);
         }
@@ -175,6 +305,8 @@ impl Transcript {
             turns,
             request_chars: request_body.chars().count(),
             response_chars: response_body.chars().count(),
+            images: scanned.images,
+            images_skipped: scanned.skipped,
         }
     }
 
@@ -185,15 +317,22 @@ impl Transcript {
     /// 给「AI 总结」用的输入：概况 + 动作索引 + 头尾对话。
     ///
     /// 动作索引单独成段，避免关键工具调用被中间的截断吃掉；头尾都按整轮拼接，
-    /// 不会从半条消息中间切开。
-    pub(crate) fn render_for_summary(&self, focus: Focus) -> String {
+    /// 不会从半条消息中间切开。预算由用户选的档位决定。
+    pub(crate) fn render_for_summary(&self, focus: Focus, scope: SummaryScope) -> SummaryRender {
+        let budget = scope.budget();
         let included: Vec<&Turn> = self
             .turns
             .iter()
             .filter(|turn| focus.includes(turn.role))
             .collect();
         if included.is_empty() {
-            return String::new();
+            return SummaryRender {
+                text: String::new(),
+                total_turns: 0,
+                kept_turns: 0,
+                omitted_turns: 0,
+                chars: 0,
+            };
         }
         let mut parts = Vec::with_capacity(3);
         let tool_count: usize = included.iter().map(|turn| turn.tool_calls.len()).sum();
@@ -204,15 +343,21 @@ impl Transcript {
             self.request_chars,
             self.response_chars,
         ));
-        let actions = action_index(&included, SUMMARY_ACTION_INDEX_CHARS);
+        let actions = action_index(&included, budget.action_chars);
         if !actions.is_empty() {
             parts.push(actions);
         }
-        parts.push(format!(
-            "【对话记录】\n{}",
-            render_turns_head_tail(&included, SUMMARY_BODY_CHARS)
-        ));
-        parts.join("\n\n")
+        let body = render_turns_head_tail(&included, &budget);
+        parts.push(format!("【对话记录】\n{}", body.text));
+
+        let text = parts.join("\n\n");
+        SummaryRender {
+            chars: text.chars().count(),
+            total_turns: included.len(),
+            kept_turns: body.kept,
+            omitted_turns: body.omitted,
+            text,
+        }
     }
 
     /// 给「继续问」用的输入：动作索引 + 按问题挑出的相关轮次。
@@ -432,14 +577,32 @@ fn estimate_turn_chars(turn: &Turn) -> usize {
         + 32
 }
 
-fn render_turns_head_tail(turns: &[&Turn], max_chars: usize) -> String {
+struct RenderedTurns {
+    text: String,
+    kept: usize,
+    omitted: usize,
+}
+
+fn render_turns_head_tail(turns: &[&Turn], budget: &SummaryBudget) -> RenderedTurns {
+    let max_chars = budget.body_chars;
     let rendered: Vec<String> = turns
         .iter()
-        .map(|turn| render_turn(turn, TURN_TEXT_CHARS, TOOL_ARGS_CHARS, TOOL_RESULT_CHARS))
+        .map(|turn| {
+            render_turn(
+                turn,
+                budget.turn_text_chars,
+                budget.tool_args_chars,
+                budget.tool_result_chars,
+            )
+        })
         .collect();
     let total: usize = rendered.iter().map(|text| text.chars().count()).sum();
     if total <= max_chars {
-        return rendered.join("\n\n");
+        return RenderedTurns {
+            text: rendered.join("\n\n"),
+            kept: rendered.len(),
+            omitted: 0,
+        };
     }
 
     let head_budget = max_chars * 55 / 100;
@@ -467,7 +630,12 @@ fn render_turns_head_tail(turns: &[&Turn], max_chars: usize) -> String {
     tail.reverse();
 
     if head.is_empty() && tail.is_empty() {
-        return clip_chars(&rendered.join("\n\n"), max_chars);
+        // 单条就超过总预算：退化成硬裁，至少保证不空。
+        return RenderedTurns {
+            text: clip_chars(&rendered.join("\n\n"), max_chars),
+            kept: rendered.len(),
+            omitted: 0,
+        };
     }
     let omitted = rendered.len().saturating_sub(head.len() + tail.len());
     let mut out = head.join("\n\n");
@@ -475,7 +643,11 @@ fn render_turns_head_tail(turns: &[&Turn], max_chars: usize) -> String {
         out.push_str(&format!("\n\n…（中间 {omitted} 条记录已省略）…\n\n"));
     }
     out.push_str(&tail.join("\n\n"));
-    out
+    RenderedTurns {
+        text: out,
+        kept: head.len() + tail.len(),
+        omitted,
+    }
 }
 
 fn action_index(turns: &[&Turn], max_chars: usize) -> String {

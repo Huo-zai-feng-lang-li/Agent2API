@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { createPortal } from 'react-dom'
 import {
   Button, HtmlContent, SegmentedControl, Spinner,
   type SegmentedControlOption,
@@ -14,6 +15,7 @@ import { RequestEmpty, type RawState } from '../request-raw-panes'
 import {
   RequestAskPanel,
   type AskAnswer,
+  type AskCitation,
   type AskPayload,
 } from './request-ask-panel'
 
@@ -24,15 +26,37 @@ const MAX_FULL_HTML_CHARS = 96000
 const ROLE_FILTER_STORAGE_KEY = 'wb.requestPreviewRoleFilter'
 // v6：总结/追问改为优先使用 AI 助手当前对话模型，旧缓存可能来自请求日志模型，
 // 主动失效一次，避免升级后仍展示旧模型生成的总结。
-const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v6'
+// v7：总结加读取档位，缓存键带 scope，旧缓存自然失效。
+const SUMMARY_CACHE_STORAGE_KEY = 'wb.reqSummaries.v7'
 const SUMMARY_CACHE_LIMIT = 40
 
 type RoleFilter = 'all' | 'user' | 'assistant'
 
-type SummaryCacheEntry = {
-  summary: string
+/** 总结读取档位：默认 auto（全文），其余档位用于控成本或避开小窗口模型。 */
+type SummaryScope = 'auto' | 'lite' | 'standard' | 'extended' | 'full'
+
+const SUMMARY_SCOPE_STORAGE_KEY = 'wb.reqSummaryScope.v2'
+
+type SummaryResult = {
+  summary?: string
   model?: string
   resolvedModel?: string
+  scope?: SummaryScope
+  budgetChars?: number
+  usedChars?: number
+  totalTurns?: number
+  keptTurns?: number
+  omittedTurns?: number
+  degraded?: boolean
+  images?: number
+  imagesSkipped?: number
+  imagesDropped?: boolean
+  /** unsupported=模型拒收图片；timeout=带图等到超时才退回纯文本。 */
+  imagesDroppedReason?: string
+}
+
+type SummaryCacheEntry = SummaryResult & {
+  summary: string
   ts: number
 }
 
@@ -49,6 +73,20 @@ function loadSavedRoleFilter(): RoleFilter {
 function saveRoleFilter(next: RoleFilter) {
   try {
     window.localStorage.setItem(ROLE_FILTER_STORAGE_KEY, next)
+  } catch { /* ignore */ }
+}
+
+function loadSavedScope(): SummaryScope {
+  try {
+    const val = window.localStorage.getItem(SUMMARY_SCOPE_STORAGE_KEY)
+    if (val === 'auto' || val === 'lite' || val === 'standard' || val === 'extended' || val === 'full') return val
+  } catch { /* ignore */ }
+  return 'auto'
+}
+
+function saveScope(next: SummaryScope) {
+  try {
+    window.localStorage.setItem(SUMMARY_SCOPE_STORAGE_KEY, next)
   } catch { /* ignore */ }
 }
 
@@ -147,6 +185,42 @@ function extractItemRawText(item: PreviewItem): string {
     return parts.join('\n\n')
   }
   return ''
+}
+
+/** 引用摘要与气泡正文都可能被截断或转义过，比对前统一去掉空白与转义换行。 */
+function normalizeForMatch(text: string): string {
+  return text.replace(/\\[nrt]/g, '').replace(/\s+/g, '').toLowerCase()
+}
+
+/** 引用里的 role 是服务端口径（user / assistant / tool / system / other），预览只分三类。 */
+function citationRoleMatches(role: string, item: PreviewItem): boolean {
+  if (role === 'user') return classifyPreviewItem(item) === 'user'
+  if (role === 'assistant') return classifyPreviewItem(item) === 'assistant'
+  return true
+}
+
+/**
+ * 引用序号来自服务端对 transcript 的编号，预览列表是前端重新解析的条目 ——
+ * 报文被截断（128 KiB）或走本机直读时两套编号会错位。先按「编号 + 角色」认，
+ * 再按 excerpt 全文兜底；都认不上就返回 -1，由调用方提示，不硬跳到错的条目上。
+ */
+function resolveCitationIndex(citation: AskCitation, items: PreviewItem[]): number {
+  const wanted = normalizeForMatch(citation.excerpt || '').slice(0, 40)
+  const direct = citation.index - 1
+  const matches = (item: PreviewItem) => citationRoleMatches(citation.role || '', item)
+    && (!wanted || normalizeForMatch(extractItemRawText(item)).includes(wanted))
+
+  if (items[direct] && matches(items[direct])) return direct
+  if (wanted) {
+    const fallback = items.findIndex(matches)
+    if (fallback >= 0) return fallback
+  }
+  if (items[direct] && citationRoleMatches(citation.role || '', items[direct])) return direct
+  return -1
+}
+
+function showToast(message: string, kind?: string) {
+  (window as unknown as { toast?: (text: string, kind?: string) => void }).toast?.(message, kind)
 }
 
 const RawFallbackItem = React.memo(function RawFallbackItem({
@@ -289,7 +363,7 @@ export function PreviewPane({
   rowId?: number
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>
   onRetry?: () => void
-  onSummarize?: (payload: { id: string; rowId?: number; focus?: RoleFilter }) => Promise<{ summary?: string; model?: string; resolvedModel?: string }>
+  onSummarize?: (payload: { id: string; rowId?: number; focus?: RoleFilter; scope?: SummaryScope }) => Promise<SummaryResult>
   onAsk?: (payload: AskPayload) => Promise<AskAnswer>
 }) {
   const body = typeof state === 'object' && state !== null && 'body' in state ? state.body : null
@@ -298,6 +372,7 @@ export function PreviewPane({
   const [legacyHtml, setLegacyHtml] = React.useState('')
   const [visibleCount, setVisibleCount] = React.useState(INITIAL_VISIBLE_ITEMS)
   const [roleFilter, setRoleFilter] = React.useState<RoleFilter>(loadSavedRoleFilter)
+  const [summaryScope, setSummaryScope] = React.useState<SummaryScope>(loadSavedScope)
 
   const [summaryLoading, setSummaryLoading] = React.useState(false)
   const [summaryEntry, setSummaryEntry] = React.useState<SummaryCacheEntry | null>(null)
@@ -316,6 +391,13 @@ export function PreviewPane({
   const lastScrollTopRef = React.useRef(0)
   const lastItemRef = React.useRef<HTMLDivElement | null>(null)
 
+  // 引用跳转：pendingJumpRef 存目标条目 id，等目标渲染出来（可能要抬高 visibleCount）再滚。
+  const [jumpTick, setJumpTick] = React.useState(0)
+  const [flashItemId, setFlashItemId] = React.useState('')
+  const pendingJumpRef = React.useRef('')
+  const flashTimerRef = React.useRef(0)
+  const [zoomImage, setZoomImage] = React.useState<{ src: string; alt: string } | null>(null)
+
   // 总结/追问卡改为吸顶悬浮后不再需要程序滚动；但展开或收起会改变上方内容高度，
   // 浏览器滚动锚定可能补一次 scroll 事件，短暂锁住懒加载避免被误判成“用户向上翻页”。
   const lockAutoLoadBriefly = React.useCallback(() => {
@@ -328,7 +410,10 @@ export function PreviewPane({
 
   React.useEffect(() => () => window.clearTimeout(autoLoadUnlockTimerRef.current), [])
 
-  const summaryCacheKey = requestId ? `${requestId}:${roleFilter}` : ''
+  // 档位进缓存键：同一请求在不同档位下是不同结论，不能互相顶掉。
+  const summaryCacheKey = requestId ? `${requestId}:${roleFilter}:${summaryScope}` : ''
+  // 换档后要补一次总结时先记在这里，等 summaryScope 真正提交再发请求，避免用旧档位重算。
+  const pendingScopeRunRef = React.useRef<SummaryScope | null>(null)
 
   React.useEffect(() => {
     summarySeqRef.current += 1
@@ -363,15 +448,17 @@ export function PreviewPane({
     setVisibleCount(INITIAL_VISIBLE_ITEMS)
   }, [])
 
-  const runSummarize = React.useCallback(async () => {
+  const runSummarize = React.useCallback(async (scopeOverride?: SummaryScope) => {
     if (!requestId || !onSummarize || summaryLoading) return
+    const scope = scopeOverride ?? summaryScope
+    const cacheKey = `${requestId}:${roleFilter}:${scope}`
     const seq = ++summarySeqRef.current
     setSummaryLoading(true)
     setSummaryError('')
     setSummaryCollapsed(false)
     lockAutoLoadBriefly()
     try {
-      const res = await onSummarize({ id: requestId, rowId, focus: roleFilter })
+      const res = await onSummarize({ id: requestId, rowId, focus: roleFilter, scope })
       if (summarySeqRef.current !== seq) return
       const text = typeof res?.summary === 'string' ? res.summary.trim() : ''
       if (!text) {
@@ -381,9 +468,20 @@ export function PreviewPane({
           summary: text,
           model: typeof res?.model === 'string' ? res.model : undefined,
           resolvedModel: typeof res?.resolvedModel === 'string' ? res.resolvedModel : undefined,
+          scope: res?.scope ?? scope,
+          budgetChars: res?.budgetChars,
+          usedChars: res?.usedChars,
+          totalTurns: res?.totalTurns,
+          keptTurns: res?.keptTurns,
+          omittedTurns: res?.omittedTurns,
+          degraded: res?.degraded === true,
+          images: res?.images,
+          imagesSkipped: res?.imagesSkipped,
+          imagesDropped: res?.imagesDropped === true,
+          imagesDroppedReason: res?.imagesDroppedReason,
           ts: Date.now(),
         }
-        if (summaryCacheKey) writeSummaryCache(summaryCacheKey, entry)
+        writeSummaryCache(cacheKey, entry)
         setSummaryEntry(entry)
       }
     } catch (error) {
@@ -394,12 +492,30 @@ export function PreviewPane({
         setSummaryLoading(false)
       }
     }
-  }, [lockAutoLoadBriefly, onSummarize, requestId, roleFilter, rowId, summaryCacheKey, summaryLoading])
+  }, [lockAutoLoadBriefly, onSummarize, requestId, roleFilter, rowId, summaryScope, summaryLoading])
+
+  const handleScopeChange = React.useCallback((next: SummaryScope) => {
+    if (next === summaryScope || summaryLoading) return
+    saveScope(next)
+    // 已经看过总结再换档，要按新档位重算，否则卡片会挂着旧档位的结论。
+    // 这一档之前算过就直接读缓存，不重复花钱。
+    const cached = readSummaryCache(`${requestId}:${roleFilter}:${next}`)
+    pendingScopeRunRef.current = summaryEntry && !cached ? next : null
+    setSummaryScope(next)
+  }, [requestId, roleFilter, summaryEntry, summaryLoading, summaryScope])
+
+  React.useEffect(() => {
+    const pending = pendingScopeRunRef.current
+    if (!pending) return
+    pendingScopeRunRef.current = null
+    void runSummarize(pending)
+  }, [runSummarize, summaryScope])
 
   React.useEffect(() => {
     anchoredKeyRef.current = ''
     prependAnchorRef.current = null
     loadingMoreRef.current = false
+    pendingJumpRef.current = ''
     setVisibleCount(INITIAL_VISIBLE_ITEMS)
     setParsed(null)
     setLegacyHtml('')
@@ -471,6 +587,82 @@ export function PreviewPane({
     () => filteredItems.slice(startIndex),
     [filteredItems, startIndex],
   )
+
+  /**
+   * 引用 → 原文。目标可能没被加载（懒加载只渲染末尾若干条）或落在当前筛选之外：
+   * 先把筛选切回「全部」（只改本次会话，不写回 localStorage）、把 visibleCount 抬到
+   * 目标所在位置，再由下面的 effect 滚动 + 高亮。
+   */
+  const jumpToCitation = React.useCallback((citation: AskCitation) => {
+    const items = parsed?.items || []
+    const targetIndex = resolveCitationIndex(citation, items)
+    if (targetIndex < 0) {
+      showToast(t('这一条不在当前预览里（可能已截断或未加载）'), 'err')
+      return
+    }
+    const target = items[targetIndex]
+    const targetRole = classifyPreviewItem(target)
+    const nextFilter: RoleFilter = roleFilter === 'all' || targetRole === roleFilter ? roleFilter : 'all'
+    const nextItems = nextFilter === 'all'
+      ? items
+      : items.filter(item => classifyPreviewItem(item) === roleFilter)
+    const filteredIndex = nextItems.findIndex(item => item.id === target.id)
+    if (filteredIndex < 0) return
+
+    lockAutoLoadBriefly()
+    if (nextFilter !== roleFilter) setRoleFilter(nextFilter)
+    setVisibleCount(prev => Math.max(prev, nextItems.length - filteredIndex))
+    // 预览的「初次加载滚到底部」按 `${requestKey}:${totalItems}` 触发；筛选/条数变了会
+    // 判成一次新加载并把视口拉回底部，和这次跳转打架 —— 提前把该键写掉。
+    anchoredKeyRef.current = `${requestKey}:${nextItems.length}`
+    pendingJumpRef.current = target.id
+    setJumpTick(prev => prev + 1)
+  }, [lockAutoLoadBriefly, parsed, requestKey, roleFilter])
+
+  // 目标条目渲染出来后再滚：element 还没出现时保留 pending，等下一次依赖变化重试。
+  React.useLayoutEffect(() => {
+    const pendingId = pendingJumpRef.current
+    if (!pendingId) return
+    const container = scrollContainerRef?.current
+    const entry = Array.from(container?.querySelectorAll<HTMLElement>('[data-cv-id]') || [])
+      .find(node => node.dataset.cvId === pendingId)
+    if (!entry) return
+
+    pendingJumpRef.current = ''
+    entry.scrollIntoView({ block: 'center' })
+    setFlashItemId(pendingId)
+    window.clearTimeout(flashTimerRef.current)
+    flashTimerRef.current = window.setTimeout(() => setFlashItemId(''), 1800)
+  }, [jumpTick, scrollContainerRef, visibleCount])
+
+  React.useEffect(() => () => window.clearTimeout(flashTimerRef.current), [])
+
+  // 点图片放大。图片是 HtmlContent 重建出来的节点，挂不了 onClick，只能在条目容器委托。
+  const handlePreviewClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    const img = (event.target as Element | null)?.closest?.('img.cv-img') as HTMLImageElement | null
+    if (!img?.src) return
+    event.preventDefault()
+    setZoomImage({ src: img.src, alt: img.alt || '' })
+  }, [])
+
+  // 遮罩打开时锁住详情滚动并接管 Esc，避免滚轮/按键穿透到「自动加载更早」和抽屉关闭。
+  React.useEffect(() => {
+    if (!zoomImage) return
+    const container = scrollContainerRef?.current
+    const previousOverflow = container?.style.overflow || ''
+    if (container) container.style.overflow = 'hidden'
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setZoomImage(null)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      if (container) container.style.overflow = previousOverflow
+    }
+  }, [scrollContainerRef, zoomImage])
 
   const loadMoreEarlier = React.useCallback(() => {
     if (autoLoadLockRef.current || loadingMoreRef.current || hiddenCount <= 0) return
@@ -601,6 +793,12 @@ export function PreviewPane({
     { value: 'user', label: t('仅用户'), count: roleCounts.user },
     { value: 'assistant', label: t('仅回复'), count: roleCounts.assistant },
   ]
+  const scopeOptions: ReadonlyArray<SegmentedControlOption<SummaryScope>> = [
+    { value: 'auto', label: t('自动') },
+    { value: 'lite', label: t('精简') },
+    { value: 'standard', label: t('标准') },
+    { value: 'full', label: t('尽量全') },
+  ]
 
   return (
     <div className='min-w-0'>
@@ -618,7 +816,17 @@ export function PreviewPane({
           ) : <div />}
 
           {requestId && (onSummarize || onAsk) ? (
-            <div className='inline-flex items-center gap-1.5'>
+            <div className='inline-flex flex-wrap items-center justify-end gap-1.5'>
+              {onSummarize ? (
+                <SegmentedControl
+                  options={scopeOptions}
+                  value={summaryScope}
+                  onValueChange={handleScopeChange}
+                  disabled={summaryLoading}
+                  className='h-6'
+                  aria-label={t('总结读取范围')}
+                />
+              ) : null}
               {onSummarize ? (
                 <Button
                   type='button'
@@ -688,6 +896,32 @@ export function PreviewPane({
               </div>
             </div>
 
+            {summaryEntry ? (
+              <div className='mt-1 text-[11px] leading-5 text-muted-foreground'>
+                {typeof summaryEntry.usedChars === 'number'
+                  ? t('已读 {chars} 字', { chars: summaryEntry.usedChars.toLocaleString() })
+                  : null}
+                {typeof summaryEntry.keptTurns === 'number' && typeof summaryEntry.totalTurns === 'number'
+                  ? ` · ${t('覆盖 {kept}/{total} 条', { kept: summaryEntry.keptTurns, total: summaryEntry.totalTurns })}`
+                  : null}
+                {typeof summaryEntry.omittedTurns === 'number'
+                  ? summaryEntry.omittedTurns > 0
+                    ? ` · ${t('省略 {n} 条', { n: summaryEntry.omittedTurns })}`
+                    : ` · ${t('（全文）')}`
+                  : null}
+                {summaryEntry.degraded ? ` · ${t('上游上下文超限，已自动降档')}` : null}
+                {summaryEntry.images ? ` · ${t('含 {n} 张图', { n: summaryEntry.images })}` : null}
+                {summaryEntry.imagesDropped
+                  ? ` · ${summaryEntry.imagesDroppedReason === 'timeout'
+                    ? t('图片响应超时，已改用纯文本')
+                    : t('图片未随附（模型不支持视觉）')}`
+                  : null}
+                {!summaryEntry.imagesDropped && summaryEntry.imagesSkipped
+                  ? ` · ${t('{n} 张图未随附（外链、过大或超出数量）', { n: summaryEntry.imagesSkipped })}`
+                  : null}
+              </div>
+            ) : null}
+
             {summaryLoading && !summaryEntry ? (
               <div className='mt-2 flex items-center gap-2 text-muted-foreground'>
                 <Spinner className='size-3.5' />
@@ -712,6 +946,7 @@ export function PreviewPane({
                   rowId={rowId}
                   requestKey={requestKey}
                   onAsk={onAsk}
+                  onJumpToCitation={jumpToCitation}
                 />
               </div>
             ) : null}
@@ -753,8 +988,10 @@ export function PreviewPane({
             {visibleItems.map((item, idx) => (
               <div
                 key={item.id}
+                data-cv-id={item.id}
                 ref={idx === visibleItems.length - 1 ? lastItemRef : undefined}
-                className='min-w-0'
+                className={item.id === flashItemId ? 'cv-jump-target min-w-0' : 'min-w-0'}
+                onClick={handlePreviewClick}
               >
                 <ConversationItemView item={item} />
               </div>
@@ -764,6 +1001,20 @@ export function PreviewPane({
       ) : (
         <HtmlContent html={legacyHtml} />
       )}
+
+      {zoomImage ? createPortal(
+        <div
+          className='cv-lightbox'
+          role='dialog'
+          aria-modal='true'
+          aria-label={t('图片预览')}
+          onClick={() => setZoomImage(null)}
+        >
+          <img className='cv-lightbox-img' src={zoomImage.src} alt={zoomImage.alt} />
+          <div className='cv-lightbox-hint'>{t('点击任意处或按 Esc 关闭')}</div>
+        </div>,
+        document.body,
+      ) : null}
     </div>
   )
 }
