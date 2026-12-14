@@ -32,10 +32,10 @@ const SUMMARY_CACHE_LIMIT = 40
 
 type RoleFilter = 'all' | 'user' | 'assistant'
 
-/** 总结读取档位：默认 auto（全文），其余档位用于控成本或避开小窗口模型。 */
+/** 总结读取档位由后端保留用于降档重试；界面固定走 auto（8M 字符，等价全文）。 */
 type SummaryScope = 'auto' | 'lite' | 'standard' | 'extended' | 'full'
 
-const SUMMARY_SCOPE_STORAGE_KEY = 'wb.reqSummaryScope.v2'
+const SUMMARY_SCOPE: SummaryScope = 'auto'
 
 type SummaryResult = {
   summary?: string
@@ -73,20 +73,6 @@ function loadSavedRoleFilter(): RoleFilter {
 function saveRoleFilter(next: RoleFilter) {
   try {
     window.localStorage.setItem(ROLE_FILTER_STORAGE_KEY, next)
-  } catch { /* ignore */ }
-}
-
-function loadSavedScope(): SummaryScope {
-  try {
-    const val = window.localStorage.getItem(SUMMARY_SCOPE_STORAGE_KEY)
-    if (val === 'auto' || val === 'lite' || val === 'standard' || val === 'extended' || val === 'full') return val
-  } catch { /* ignore */ }
-  return 'auto'
-}
-
-function saveScope(next: SummaryScope) {
-  try {
-    window.localStorage.setItem(SUMMARY_SCOPE_STORAGE_KEY, next)
   } catch { /* ignore */ }
 }
 
@@ -372,7 +358,6 @@ export function PreviewPane({
   const [legacyHtml, setLegacyHtml] = React.useState('')
   const [visibleCount, setVisibleCount] = React.useState(INITIAL_VISIBLE_ITEMS)
   const [roleFilter, setRoleFilter] = React.useState<RoleFilter>(loadSavedRoleFilter)
-  const [summaryScope, setSummaryScope] = React.useState<SummaryScope>(loadSavedScope)
 
   const [summaryLoading, setSummaryLoading] = React.useState(false)
   const [summaryEntry, setSummaryEntry] = React.useState<SummaryCacheEntry | null>(null)
@@ -410,10 +395,8 @@ export function PreviewPane({
 
   React.useEffect(() => () => window.clearTimeout(autoLoadUnlockTimerRef.current), [])
 
-  // 档位进缓存键：同一请求在不同档位下是不同结论，不能互相顶掉。
-  const summaryCacheKey = requestId ? `${requestId}:${roleFilter}:${summaryScope}` : ''
-  // 换档后要补一次总结时先记在这里，等 summaryScope 真正提交再发请求，避免用旧档位重算。
-  const pendingScopeRunRef = React.useRef<SummaryScope | null>(null)
+  // 档位固定为全文；缓存键仍带档位，读完旧缓存后升级不会串结论。
+  const summaryCacheKey = requestId ? `${requestId}:${roleFilter}:${SUMMARY_SCOPE}` : ''
 
   React.useEffect(() => {
     summarySeqRef.current += 1
@@ -448,9 +431,9 @@ export function PreviewPane({
     setVisibleCount(INITIAL_VISIBLE_ITEMS)
   }, [])
 
-  const runSummarize = React.useCallback(async (scopeOverride?: SummaryScope) => {
+  const runSummarize = React.useCallback(async () => {
     if (!requestId || !onSummarize || summaryLoading) return
-    const scope = scopeOverride ?? summaryScope
+    const scope = SUMMARY_SCOPE
     const cacheKey = `${requestId}:${roleFilter}:${scope}`
     const seq = ++summarySeqRef.current
     setSummaryLoading(true)
@@ -492,24 +475,7 @@ export function PreviewPane({
         setSummaryLoading(false)
       }
     }
-  }, [lockAutoLoadBriefly, onSummarize, requestId, roleFilter, rowId, summaryScope, summaryLoading])
-
-  const handleScopeChange = React.useCallback((next: SummaryScope) => {
-    if (next === summaryScope || summaryLoading) return
-    saveScope(next)
-    // 已经看过总结再换档，要按新档位重算，否则卡片会挂着旧档位的结论。
-    // 这一档之前算过就直接读缓存，不重复花钱。
-    const cached = readSummaryCache(`${requestId}:${roleFilter}:${next}`)
-    pendingScopeRunRef.current = summaryEntry && !cached ? next : null
-    setSummaryScope(next)
-  }, [requestId, roleFilter, summaryEntry, summaryLoading, summaryScope])
-
-  React.useEffect(() => {
-    const pending = pendingScopeRunRef.current
-    if (!pending) return
-    pendingScopeRunRef.current = null
-    void runSummarize(pending)
-  }, [runSummarize, summaryScope])
+  }, [lockAutoLoadBriefly, onSummarize, requestId, roleFilter, rowId, summaryLoading])
 
   React.useEffect(() => {
     anchoredKeyRef.current = ''
@@ -793,12 +759,6 @@ export function PreviewPane({
     { value: 'user', label: t('仅用户'), count: roleCounts.user },
     { value: 'assistant', label: t('仅回复'), count: roleCounts.assistant },
   ]
-  const scopeOptions: ReadonlyArray<SegmentedControlOption<SummaryScope>> = [
-    { value: 'auto', label: t('自动') },
-    { value: 'lite', label: t('精简') },
-    { value: 'standard', label: t('标准') },
-    { value: 'full', label: t('尽量全') },
-  ]
 
   return (
     <div className='min-w-0'>
@@ -817,16 +777,6 @@ export function PreviewPane({
 
           {requestId && (onSummarize || onAsk) ? (
             <div className='inline-flex flex-wrap items-center justify-end gap-1.5'>
-              {onSummarize ? (
-                <SegmentedControl
-                  options={scopeOptions}
-                  value={summaryScope}
-                  onValueChange={handleScopeChange}
-                  disabled={summaryLoading}
-                  className='h-6'
-                  aria-label={t('总结读取范围')}
-                />
-              ) : null}
               {onSummarize ? (
                 <Button
                   type='button'
