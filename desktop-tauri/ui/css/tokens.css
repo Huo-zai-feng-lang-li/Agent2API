@@ -67,7 +67,7 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 
 ::selection { background: var(--primary-soft); color: var(--text); }
 
-/* ─── 滚动条（静止自动隐藏，滚动或靠近边缘时平滑浮现） ─── */
+/* ─── 滚动条（静止自动隐藏，滚动或鼠标移入可滚动区域时平滑浮现） ─── */
 @property --sb-thumb-alpha {
   syntax: '<number>';
   initial-value: 0;
