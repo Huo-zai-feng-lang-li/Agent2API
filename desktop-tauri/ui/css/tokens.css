@@ -67,36 +67,18 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 
 ::selection { background: var(--primary-soft); color: var(--text); }
 
-/* ─── 滚动条（静止自动隐藏，滚动或鼠标移入可滚动区域时平滑浮现） ─── */
-@property --sb-thumb-alpha {
-  syntax: '<number>';
-  initial-value: 0;
-  inherits: false;
-}
-
+/* ─── 滚动条（静止自动隐藏，滚动或鼠标移入可滚动区域时平滑浮现） ───
+   状态必须直接写在 ::-webkit-scrollbar-thumb 上：伪元素只按继承取值，
+   用 @property（默认 inherits:false）把 --sb-thumb-alpha 传给滑块时读到的
+   永远是初始值 0，整条滚动条会一直不可见（v3.6.26 实测踩坑）。 */
 @keyframes wb-sb-in {
-  from { --sb-thumb-alpha: 0; }
-  to { --sb-thumb-alpha: 1; }
+  from { background-color: rgb(var(--sb-rgb) / 0); }
+  to { background-color: rgb(var(--sb-rgb) / 0.28); }
 }
 
 @keyframes wb-sb-out {
-  from { --sb-thumb-alpha: 1; }
-  to { --sb-thumb-alpha: 0; }
-}
-
-[data-sb-state='visible'] {
-  --sb-thumb-alpha: 1;
-  animation: wb-sb-in 120ms ease-out both;
-}
-
-[data-sb-state='fading'] {
-  --sb-thumb-alpha: 0;
-  animation: wb-sb-out 360ms ease-out both;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-sb-state='visible'] { animation: none; }
-  [data-sb-state='fading'] { animation: none; --sb-thumb-alpha: 0; }
+  from { background-color: rgb(var(--sb-rgb) / 0.28); }
+  to { background-color: rgb(var(--sb-rgb) / 0); }
 }
 
 /* 仅在不支持 ::-webkit-scrollbar 的浏览器（如 Firefox）使用标准滚动条属性，
@@ -109,10 +91,18 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 ::-webkit-scrollbar { width: var(--sb-w); height: var(--sb-w); }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background-color: rgb(var(--sb-rgb) / calc(var(--sb-thumb-alpha) * 0.28));
+  background-color: rgb(var(--sb-rgb) / 0);
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: var(--r-pill);
+}
+/* 淡入不放 fill：动画结束后回到声明值 0.28，:hover / :active 才能继续把它调亮 */
+[data-sb-state='visible']::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--sb-rgb) / 0.28);
+  animation: wb-sb-in 120ms ease-out;
+}
+[data-sb-state='fading']::-webkit-scrollbar-thumb {
+  animation: wb-sb-out 360ms ease-out both;
 }
 ::-webkit-scrollbar-thumb:hover {
   background-color: rgb(var(--sb-rgb) / 0.44);
@@ -125,6 +115,11 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
   background-clip: content-box;
 }
 ::-webkit-scrollbar-corner { background: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sb-state='visible']::-webkit-scrollbar-thumb { animation: none; }
+  [data-sb-state='fading']::-webkit-scrollbar-thumb { animation: none; background-color: rgb(var(--sb-rgb) / 0); }
+}
 
 /* ─── 工具类 ─── */
 .mono { font-family: var(--font-mono); }
