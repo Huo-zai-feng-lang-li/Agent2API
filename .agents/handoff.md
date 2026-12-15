@@ -7,6 +7,11 @@
 
 ## 0. 当前接续状态
 
+- **报表热力图横向滑条 + 积分消耗空态诊断（2026-12-15，滑条修复随 v3.6.29 发布）**：
+  - 热力图滑条取证：`desktop-tauri/ui/css/page-report.css` 的 `.report-hm-scroll` 写了 `scrollbar-width: thin`，Chromium 121+ 因此弃用整站的自定义滚动条、换成带箭头的原生细滑条常亮；真正的溢出只是 53 列 `1fr` 在部分引擎里凑整出的几像素，落在末列空白格上看不见。悬停提示不是原因：`.report-hm-tooltip` 是 `position: fixed` 且挂在外层 `.report-hm-body`（`activity-panel.tsx:225`），实测显示前后 `scrollWidth` 都是 1177 不变。
+  - 改动：去掉该容器的 `scrollbar-width: thin`「恢复移入才浮现」，`.report-hm-pt-wrap` 加 `overflow-x: clip` 裁掉凑整溢出。验证（Chromium 159 + 真实 report-page + 模拟一年热力图）：1536 宽下 `scrollWidth == clientWidth`（1177）；人为给网格加 3px 溢出时，有 clip 仍是 1177（不修则 1180 > 1177，必出滑条）；700 宽下 560 > 508 仍照常横向滚动。
+  - 积分消耗空态取证（只读查 `C:\Users\Administrator\.agent2api\agent2api.db`，`mode=ro`）：`account_credit_snapshots` 1820 行，只有 4 个 `codearts-account-*`；每个钱包 `credit_used` 最小=最大=0、`credit_remaining == credit_total`（300–400）；`account_credit_daily` 11 行（12-10～12-14）全为 `credit_used=0 / resets=0`、每天 19–39 条样本。`credit_snapshots.rs::build_report` 只列 `creditUsed>0 || resets>0` 的账号 → `accounts: []`，而 `firstSnapshotAt` 非空 → 前端落到「所选范围内未测得积分消耗（快照不足时无法计算）」。真正在跑量的账号（OfficeAce 果办 / WorkBuddy / DuMate）余额响应里没有 `wallets[].creditUsed`（`extract_wallets` 只认这个形状），从来不会进这张表。
+  - 遗留：「快照不足时无法计算」对这种「有快照但读数一直是 0」不准确；要分档需后端多回一个「区间内有快照的账号数」，前端在 `credit-panel.tsx:93` 分开写。滑条改动已随 v3.6.29 发布，装好的 v3.6.28 需更新到 3.6.29 才看得到；积分空态只做了诊断，没有改代码。
 - **报表排行卡重叠与悬停溢出修复（2026-12-15，随 v3.6.28 发布）**：
   - 取证：`desktop-tauri/ui/css/page-report.css` 的数值列定宽 60px，而单元格内容是「tokens + 费用」且 `white-space: nowrap`，实测 83–89px（超宽时 `text-align: right` 退化成靠左溢出），于是费用压到占比列上、tokens 压住进度条末端；`desktop-tooltip.tsx` 每行文本是弹性子项，自动最小尺寸取「最长不可断片段」，账号 id（`workbuddy-account-` + 64 位哈希）把整行撑出 320px 气泡 —— 后者已在真实桌面窗口点开账号行提示截图确认。
   - 改动：数值列改 `minmax(<下限>, max-content)`（基础 / ≤1400 / ≤1180 / ≤767 四档同步）；费用文本从 Tailwind 工具类挪到 `.report-rank-cost`（11px、6px 间距）；进度条轨道加 `border-radius: var(--r-pill)`；提示文本 span 加 `min-w-0 [overflow-wrap:anywhere]`。涉及 `page-report.css`、`report/rank-panel.tsx`、`desktop-tooltip.tsx` 与重建后的 `ui/islands/ui.js`（`ui.css`、`login.js` 重建后无差异）。
