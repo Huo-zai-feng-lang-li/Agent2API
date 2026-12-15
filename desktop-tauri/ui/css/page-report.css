@@ -82,7 +82,8 @@
 .report-rank-grid:empty { display: none; }
 .report-rank-select { width: 100px; height: 26px; font-size: 11px; }
 .report-rank-card .report-card-content { padding-bottom: 10px; }
-.report-rank-list { display: grid; grid-template-columns: 20px minmax(0, 1.7fr) minmax(64px, .8fr) 60px 44px; column-gap: 10px; max-height: 272px; overflow-y: auto; }
+/* 数值列按内容取宽（tokens + 费用，nowrap）：定宽会让费用文本溢出到占比列上并压住进度条末端 */
+.report-rank-list { display: grid; grid-template-columns: 20px minmax(0, 1.7fr) minmax(64px, .8fr) minmax(60px, max-content) 44px; column-gap: 10px; max-height: 272px; overflow-y: auto; }
 .report-rank-list > [data-slot='empty'] { grid-column: 1 / -1; }
 .report-rank-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; column-gap: 10px; min-height: 34px; padding: 6px 0; border-radius: var(--r-xs); }
 .report-rank-row:hover, .report-rank-row:focus-visible { background: var(--surface-2); }
@@ -93,9 +94,10 @@
 .report-rank-name .pbadge { flex: 0 1 auto; max-width: 110px; padding: 0 4px; font-size: 10px; font-weight: 400; line-height: 16px; color: var(--text-3); background: transparent; border-color: var(--hairline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .report-rank-meter { min-width: 0; }
 .report-rank-amount { color: var(--text-2); font-size: 12px; font-weight: 500; }
+.report-rank-cost { margin-left: 6px; color: var(--text-3); font-size: 11px; font-weight: 400; }
 .report-rank-share { color: var(--text-3); font-size: 11px; }
 .report-rank-amount, .report-rank-share { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.report-rank-track { height: 4px; background: var(--surface-2); }
+.report-rank-track { height: 4px; background: var(--surface-2); border-radius: var(--r-pill); }
 .report-rank-fill { background: var(--report-slice-1); opacity: .85; }
 .report-rank-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; border-top: 1px solid var(--hairline); padding-top: 8px; margin-top: 6px; color: var(--text-3); font-size: 11px; line-height: 16px; }
 /* 积分报表的列标题和数据在同一滚动区。原生滚动条与覆盖式滚动条都留出 12px，切 Top N 时列不跳动。 */
@@ -333,7 +335,7 @@ button.report-credit-row { border: 0; background: transparent; color: inherit; f
 
 @media (max-width: 1400px) {
   .donut-layout { grid-template-columns: minmax(136px, .7fr) minmax(200px, 1.3fr); gap: 8px; }
-  .report-rank-list { grid-template-columns: 16px minmax(0, 1.8fr) minmax(48px, .6fr) 54px 40px; column-gap: 8px; }
+  .report-rank-list { grid-template-columns: 16px minmax(0, 1.8fr) minmax(48px, .6fr) minmax(54px, max-content) 40px; column-gap: 8px; }
   .report-rank-row { column-gap: 8px; }
   .report-rank-name .pbadge { max-width: 100px; }
 }
@@ -341,7 +343,7 @@ button.report-credit-row { border: 0; background: transparent; color: inherit; f
 @media (max-width: 1180px) {
   .report-rank-grid, .report-donut-grid { grid-template-columns: minmax(0, 1fr); }
   .donut-layout { grid-template-columns: minmax(164px, .75fr) minmax(248px, 1.3fr); gap: 20px; }
-  .report-rank-list { grid-template-columns: 20px minmax(0, 1.7fr) minmax(64px, 1fr) 64px 48px; }
+  .report-rank-list { grid-template-columns: 20px minmax(0, 1.7fr) minmax(64px, 1fr) minmax(64px, max-content) 48px; }
   .report-overview-secondary .report-top-model { margin-left: 0; }
   .report-source-split-body { grid-template-columns: minmax(0, 1fr); }
   .report-source-split-nav { border-right: 0; border-bottom: 1px solid var(--hairline); max-height: 240px; }
@@ -372,7 +374,7 @@ button.report-credit-row { border: 0; background: transparent; color: inherit; f
   .report-cache-inline-stats strong { font-size: 18px; }
   .report-chart-area, .report-chart-empty, .chart-wrap { min-height: 200px; }
   .report-chart-area { height: 200px; }
-  .report-rank-list { grid-template-columns: 16px minmax(0, 1fr) 48px 52px 40px; column-gap: 6px; }
+  .report-rank-list { grid-template-columns: 16px minmax(0, 1fr) 48px minmax(52px, max-content) 40px; column-gap: 6px; }
   .report-rank-row { column-gap: 6px; }
   .report-rank-name .pbadge { display: none; }
   .report-tooltip-model, .report-tooltip-section-title { grid-template-columns: minmax(0, 1fr) minmax(96px, max-content) 36px; gap: 6px; }

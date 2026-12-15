@@ -55,7 +55,8 @@ function Bubble() {
         const match = /^\[(#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6})\]/.exec(line)
         return <span key={index} className='flex items-start gap-1.5'>
           {match && <span className='mt-1 size-1.5 shrink-0 rounded-full' style={{ background: match[1] }} />}
-          <span>{match ? line.slice(match[0].length) : line}</span>
+          {/* 文本是弹性子项：自动最小尺寸取「最长不可断片段」，账号 id 这类长串会把整行撑出气泡（break-words 不参与最小尺寸计算） */}
+          <span className='min-w-0 [overflow-wrap:anywhere]'>{match ? line.slice(match[0].length) : line}</span>
         </span>
       })}
     </TooltipContent>

@@ -40,7 +40,7 @@ export function RankPanel({ panelId, listId, labelId, title, tip, rows, badge, e
             trackClassName='report-rank-track' indicatorClassName='report-rank-fill' aria-label={row.full} />
           <strong className='report-rank-amount' title={row.tokensText}>
             {row.tokensText}
-            {row.costUsd > 0 ? <small className='ml-1.5 font-normal text-[var(--text-3)]'>{formatCost(row.costUsd, pricing.currency, pricing.exchangeRate)}</small> : null}
+            {row.costUsd > 0 ? <small className='report-rank-cost'>{formatCost(row.costUsd, pricing.currency, pricing.exchangeRate)}</small> : null}
           </strong>
           <small className='report-rank-share'>{row.percentText}</small>
         </div>) : <Empty>{emptyText}</Empty>}
