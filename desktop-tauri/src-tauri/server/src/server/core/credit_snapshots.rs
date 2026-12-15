@@ -148,6 +148,12 @@ CREATE TABLE IF NOT EXISTS account_credit_meta (
     value TEXT NOT NULL
 );";
 
+/// 建表（幂等）。别的模块（`daily_credit_burn`）要往按天表里写余额口径的结论时先调它，
+/// 不依赖「谁先跑」。
+pub fn ensure_schema(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(CREATE_TABLE_SQL)
+}
+
 static DB: OnceLock<Option<Db>> = OnceLock::new();
 
 /// 注入数据库句柄（与 `usage_records::install` 同一模式、同一个库）。
@@ -458,6 +464,17 @@ pub fn first_snapshot_ts(conn: &rusqlite::Connection) -> rusqlite::Result<Option
     conn.query_row("SELECT MIN(ts) FROM account_credit_snapshots", [], |row| row.get(0))
 }
 
+/// 报表的「有数据的起点」：明细里最早一条快照，或按天表里最早一天（只回剩余余额的
+/// 提供商没有明细，只有按天表这一份），取更早的那个。
+pub fn first_credit_data_ts(conn: &rusqlite::Connection) -> rusqlite::Result<Option<i64>> {
+    let snapshot = first_snapshot_ts(conn)?;
+    let daily = first_daily_day(conn)?.and_then(day_start);
+    Ok(match (snapshot, daily) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (left, right) => left.or(right),
+    })
+}
+
 const DAY_SERIES_SQL: &str = "SELECT ts, credit_used FROM account_credit_snapshots \
      WHERE account_id = ?1 AND wallet_type = ?2 AND ts >= ?3 AND ts < ?4 ORDER BY ts";
 
@@ -541,19 +558,6 @@ fn backfill_registry(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
 fn last_rolled_day(conn: &rusqlite::Connection) -> rusqlite::Result<Option<NaiveDate>> {
     let text: Option<String> = conn.query_row("SELECT MAX(day) FROM account_credit_daily_days", [], |row| row.get(0))?;
     Ok(text.as_deref().and_then(parse_day))
-}
-
-/// 区间内哪些日子已经汇总过了（用于判断哪些日子需要从明细现算）。
-fn rolled_days_in_range(
-    conn: &rusqlite::Connection,
-    start: NaiveDate,
-    end: NaiveDate,
-) -> rusqlite::Result<std::collections::HashSet<NaiveDate>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT day FROM account_credit_daily_days WHERE day >= ?1 AND day <= ?2",
-    )?;
-    let rows = stmt.query_map(params![date_key(start), date_key(end)], |row| row.get::<_, String>(0))?;
-    Ok(rows.filter_map(|r| r.ok()).filter_map(|d| parse_day(&d)).collect())
 }
 
 /// 区间内实际有明细的日期（去重，升序）。用于「对未汇总的日子从明细现算」：
@@ -664,7 +668,7 @@ fn refresh_daily_rollup(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::R
 type AccountDays = BTreeMap<NaiveDate, DayUsage>;
 
 /// 读出区间内各账号每天的读数：过完的日子来自汇总表（先补齐汇总），`now_ms` 所在的
-/// 「今天」从明细现算。
+/// 「今天」优先看按天表（余额口径的账号只有这张表里有今天），没有再看明细现算。
 fn usage_by_day(
     conn: &rusqlite::Connection,
     start_date: NaiveDate,
@@ -674,47 +678,53 @@ fn usage_by_day(
     refresh_daily_rollup(conn, now_ms)?;
     let today = day_of_local(now_ms);
     let mut out: BTreeMap<String, AccountDays> = BTreeMap::new();
+    // 1) 按天表是「已算出来的结论」：过完的日子由汇总写入，今天由余额口径（`daily_credit_burn`）
+    //    在每次余额读数变化时写入。含今天，否则只回剩余余额的账号永远看不到今天。
+    let daily_last = end_date.min(today);
+    if start_date <= daily_last {
+        let mut stmt = conn.prepare_cached(
+            "SELECT account_id, day, credit_used, resets, samples FROM account_credit_daily \
+             WHERE day >= ?1 AND day <= ?2",
+        )?;
+        let rows = stmt.query_map(params![date_key(start_date), date_key(daily_last)], |row| {
+            let day: String = row.get(1)?;
+            Ok((row.get::<_, String>(0)?, day, row.get::<_, f64>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?))
+        })?;
+        for row in rows {
+            let (account_id, day, credit_used, resets, samples) = row?;
+            let Some(date) = parse_day(&day) else { continue };
+            out.entry(account_id).or_default().insert(
+                date,
+                DayUsage { credit_used, resets: resets as u32, partial: samples < 2 },
+            );
+        }
+    }
+    // 2) 明细只补按天表里还没有的 (账号, 日)：过完但还没汇总的日子，与今天。
+    //    只遍历实际有明细的日期：如果 custom 从 0001-01-01 开始，逐日遍历 74 万天会长时间占用数据库连接。
     if let Some(last_finished) = today.pred_opt() {
         let last = end_date.min(last_finished);
         if start_date <= last {
-            // 汇总可能没跟上（每轮最多 7 天）。对所选范围内尚未汇总的日子，
-            // 从明细现算并纳入结果，不遗漏。
-            let rolled = rolled_days_in_range(conn, start_date, last)?;
-            let mut stmt = conn.prepare_cached(
-                "SELECT account_id, day, credit_used, resets, samples FROM account_credit_daily \
-                 WHERE day >= ?1 AND day <= ?2",
-            )?;
-            let rows = stmt.query_map(params![date_key(start_date), date_key(last)], |row| {
-                let day: String = row.get(1)?;
-                Ok((row.get::<_, String>(0)?, day, row.get::<_, f64>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?))
-            })?;
-            for row in rows {
-                let (account_id, day, credit_used, resets, samples) = row?;
-                let Some(date) = parse_day(&day) else { continue };
-                out.entry(account_id).or_default().insert(
-                    date,
-                    DayUsage { credit_used, resets: resets as u32, partial: samples < 2 },
-                );
-            }
-            // 对未汇总的日子，从明细现算。
-            // 只遍历实际有明细的日期：如果 custom 从 0001-01-01 开始，
-            // 逐日遍历 74 万天会长时间占用数据库连接。
-            let actual_days = actual_days_in_range(conn, start_date, last)?;
-            for day in actual_days {
-                if !rolled.contains(&day) {
-                    for (account_id, series) in day_series(conn, day)? {
-                        out.entry(account_id).or_default().extend(daily_usage(&series, day_of_local));
-                    }
+            for day in actual_days_in_range(conn, start_date, last)? {
+                for (account_id, series) in day_series(conn, day)? {
+                    merge_usage(&mut out, account_id, daily_usage(&series, day_of_local));
                 }
             }
         }
     }
     if start_date <= today && today <= end_date {
         for (account_id, series) in day_series(conn, today)? {
-            out.entry(account_id).or_default().extend(daily_usage(&series, day_of_local));
+            merge_usage(&mut out, account_id, daily_usage(&series, day_of_local));
         }
     }
     Ok(out)
+}
+
+/// 只补「按天表里还没有」的那几天：按天表优先，明细不叠加。
+fn merge_usage(out: &mut BTreeMap<String, AccountDays>, account_id: String, usage: BTreeMap<NaiveDate, DayUsage>) {
+    let days = out.entry(account_id).or_default();
+    for (date, item) in usage {
+        days.entry(date).or_insert(item);
+    }
 }
 
 /// `GET /api/stats/credits` 的响应正文：
@@ -820,9 +830,9 @@ pub fn report_from_db(
     end_date: NaiveDate,
     now_ms: i64,
 ) -> rusqlite::Result<serde_json::Value> {
-    conn.execute_batch(CREATE_TABLE_SQL)?;
+    ensure_schema(conn)?;
     let per_account = usage_by_day(conn, start_date, end_date, now_ms)?;
-    Ok(build_report(&per_account, names, range, start_date, end_date, first_snapshot_ts(conn)?))
+    Ok(build_report(&per_account, names, range, start_date, end_date, first_credit_data_ts(conn)?))
 }
 
 /// 读出积分报表。库不可用或读失败时返回 `None`（调用方给 500，不给一份
@@ -1308,13 +1318,50 @@ mod tests {
             // 区间在两条数据之间、不含任何有样本的日子：空报表，但库里有数据
             let out = read(conn, &BTreeMap::new(), day("2026-11-20"), day("2026-11-20"), now);
             assert_eq!(out["accounts"].as_array().unwrap().len(), 0);
-            assert_eq!(out["firstSnapshotAt"], at("2026-11-26", 10, 0), "firstSnapshotAt 是全库最早的一条，与区间无关");
+            // 起点取「明细最早一条」与「按天表最早一天」里更早的那个：26 日已汇总进按天表，
+            // 按天表那一行只记到日（本地零点），所以这里是 26 日零点，仍与区间无关。
+            assert_eq!(out["firstSnapshotAt"], at("2026-11-26", 0, 0), "firstSnapshotAt 与区间无关");
         })
         .expect("库不可用");
     }
 
     #[test]
     fn non_total_wallets_are_left_out_of_the_report() {
+    /// 按天表的一行（`daily_credit_burn` 给只回剩余余额的账号写的那种）。
+    fn write_daily(conn: &rusqlite::Connection, account: &str, day_text: &str, used: f64, resets: i64, samples: i64) {
+        conn.execute(
+            "INSERT OR REPLACE INTO account_credit_daily (account_id, day, credit_used, resets, samples)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![account, day_text, used, resets, samples],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn report_reads_balance_only_days_from_the_daily_table() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-balance-only");
+        let now = at("2026-11-27", 12, 0);
+        db.with(|conn| {
+            ensure_schema(conn).unwrap();
+            // 只回剩余余额的账号（WorkBuddy / DuMate 这类）：26 日已过完、27 日进行中
+            write_daily(conn, "wb", "2026-11-26", 120.0, 0, 4);
+            write_daily(conn, "wb", "2026-11-27", 30.0, 0, 2);
+            let out = read(conn, &names(&[("wb", "WorkBuddy")]), day("2026-11-25"), day("2026-11-27"), now);
+            assert_eq!(out["accounts"].as_array().unwrap().len(), 1);
+            assert_eq!(out["totalCreditUsed"], 150.0);
+            assert_eq!(out["accounts"][0]["daily"].as_array().unwrap().len(), 2);
+            // 今天也优先读按天表：同一天再写明细也不叠加
+            write_total(conn, "wb", 100.0, at("2026-11-27", 9, 0));
+            write_total(conn, "wb", 190.0, at("2026-11-27", 9, 10));
+            let out = read(conn, &BTreeMap::new(), day("2026-11-27"), day("2026-11-27"), now);
+            assert_eq!(out["totalCreditUsed"], 30.0, "按天表那一行优先，明细不再叠加");
+            // 没有明细、只有按天表时，firstSnapshotAt 取按天表最早一天
+            conn.execute("DELETE FROM account_credit_snapshots", []).unwrap();
+            assert_eq!(first_credit_data_ts(conn).unwrap(), day_start(day("2026-11-26")));
+        })
+        .expect("库不可用");
+    }
+
         let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-wallets");
         let now = at("2026-11-27", 12, 0);
         db.with(|conn| {

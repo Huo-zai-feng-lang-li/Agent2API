@@ -26,7 +26,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::server::core::account_store::store_util::js_truthy;
-use crate::server::core::credit_snapshots::TOTAL_WALLET;
+use crate::server::core::credit_snapshots::{self, TOTAL_WALLET};
 use crate::server::core::usage_records;
 use crate::server::db::Db;
 use crate::server::logging;
@@ -222,7 +222,7 @@ pub fn record(account_id: &str, usage: &Value, now_ms: i64) {
     let today = day_key_of(now_ms);
     ensure_cache_day(&today, now_ms);
 
-    let (should_persist, persist_ts, state_changed) = {
+    let (should_persist, persist_ts, state_changed, report_row) = {
         let Ok(mut guard) = cache_slot().lock() else { return };
         if guard.day != today {
             guard.day = today.clone();
@@ -230,13 +230,19 @@ pub fn record(account_id: &str, usage: &Value, now_ms: i64) {
         }
         let state = guard.accounts.entry(account_id.to_string()).or_default();
         let (persist, ts, changed) = apply_reading(state, &reading, now_ms);
-        (persist, ts, changed)
+        // 只回剩余余额的提供商（没有 creditUsed）报表看不见，把这里的按天结论顺手存进报表的按天表。
+        let report_row = if reading.credit_used.is_none() { report_day_row(state) } else { None };
+        (persist, ts, changed, report_row)
     };
 
     if should_persist {
         if let Some(db) = database() {
-            let outcome = db.with_mut(|conn| {
-                persist_sample(conn, account_id, &today, persist_ts, &reading)
+            let outcome = db.with_mut(|conn| -> rusqlite::Result<()> {
+                persist_sample(conn, account_id, &today, persist_ts, &reading)?;
+                if let Some((used, resets, samples)) = report_row {
+                    persist_report_usage(conn, account_id, &today, used, resets, samples)?;
+                }
+                Ok(())
             });
             if let Some(Err(error)) = outcome {
                 logging::verbose(
@@ -322,6 +328,54 @@ fn persist_sample(
         ],
     )?;
     Ok(())
+}
+
+/// 把当天已算出的消耗写进报表用的按天表（`account_credit_daily`）。
+///
+/// 报表只认「已用量」那种钱包（CodeArts），WorkBuddy / DuMate / OfficeAce 这类只回
+/// 剩余余额的提供商不会产快照；这里复用当日「余额下降」的同一份结论，按天落一行，
+/// 报表就能和账号页「今日消耗」看到同一个数。只写有消耗或有重置的日子：
+/// 全是 0 的日子写进去也是空报表，没必要占行。
+fn persist_report_usage(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    day: &str,
+    used: f64,
+    resets: u32,
+    samples: usize,
+) -> rusqlite::Result<()> {
+    credit_snapshots::ensure_schema(conn)?;
+    conn.execute(
+        "INSERT INTO account_credit_daily (account_id, day, credit_used, resets, samples)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(account_id, day) DO UPDATE SET
+             credit_used = excluded.credit_used,
+             resets = excluded.resets,
+             samples = excluded.samples",
+        params![account_id, day, used, resets as i64, samples as i64],
+    )?;
+    Ok(())
+}
+
+/// 报表口径的一天读数 `(消耗, 重置次数, 样本数)`。
+///
+/// 一天还只有一条读数时没有可相减的相邻两条，返回 `None`（写进去也只会是 0，
+/// 报表那边会当成「这天没数据」）。单位和 `summarize_state` 一样只取最后一段。
+fn report_day_row(state: &AccountDayState) -> Option<(f64, u32, usize)> {
+    let slice = active_slice(state);
+    if slice.len() < 2 {
+        return None;
+    }
+    let summary = summarize_state(state)?;
+    if summary["status"] != "normal" {
+        return None;
+    }
+    let used = summary["used"].as_f64().unwrap_or(0.0);
+    let resets = summary["resets"].as_u64().unwrap_or(0) as u32;
+    if used <= EPSILON && resets == 0 {
+        return None;
+    }
+    Some((round2(used), resets, slice.len()))
 }
 
 fn ensure_cache_day(today: &str, now_ms: i64) {
@@ -570,15 +624,20 @@ pub fn group_summary(ids: &[&str], now_ms: i64) -> Value {
     })
 }
 
+/// 当天读数里「当前单位那一段」：中途换过单位时只取最后一段同单位子序列，避免跨单位相减。
+fn active_slice(state: &AccountDayState) -> &[DailySample] {
+    let Some(last) = state.samples.last() else { return &[] };
+    let mut start = state.samples.len() - 1;
+    while start > 0 && state.samples[start - 1].unit == last.unit {
+        start -= 1;
+    }
+    &state.samples[start..]
+}
+
 fn summarize_state(state: &AccountDayState) -> Option<Value> {
     let last = state.samples.last()?;
     let active_unit = &last.unit;
-    // 若当天中途发生过单位变更，仅取最后一段同单位子序列，避免跨单位相减。
-    let mut start_idx = state.samples.len() - 1;
-    while start_idx > 0 && state.samples[start_idx - 1].unit == *active_unit {
-        start_idx -= 1;
-    }
-    let slice = &state.samples[start_idx..];
+    let slice = active_slice(state);
     let first = slice.first()?;
     let current = slice.last()?;
     let current_at = state.last_seen_ts.max(current.ts);
@@ -757,6 +816,26 @@ mod tests {
         assert_eq!(summary["resets"].as_u64(), Some(0));
         assert_eq!(summary["firstBalance"].as_f64(), Some(4448.5));
         assert_eq!(summary["currentBalance"].as_f64(), Some(4320.0));
+    }
+
+    #[test]
+    fn report_day_row_only_keeps_days_with_something_to_report() {
+        let mut state = AccountDayState::default();
+        let base = 1_764_806_700_000_i64;
+        assert_eq!(report_day_row(&state), None, "一条读数都没有");
+        apply_reading(&mut state, &reading(1000.0, None, "积分"), base);
+        assert_eq!(report_day_row(&state), None, "只有基准读数，算不出消耗");
+        apply_reading(&mut state, &reading(900.0, None, "积分"), base + 60_000);
+        assert_eq!(report_day_row(&state), Some((100.0, 0, 2)));
+        // 签到 +50 只算领取，不冲抵消耗
+        apply_reading(&mut state, &reading(950.0, None, "积分"), base + 120_000);
+        assert_eq!(report_day_row(&state), Some((100.0, 0, 3)));
+
+        // 全程没变化的一天：不为空报表占行
+        let mut flat = AccountDayState::default();
+        apply_reading(&mut flat, &reading(500.0, None, "积分"), base);
+        apply_reading(&mut flat, &reading(500.0, None, "积分"), base + 60_000);
+        assert_eq!(report_day_row(&flat), None);
     }
 
     #[test]

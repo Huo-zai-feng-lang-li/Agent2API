@@ -7,6 +7,11 @@
 
 ## 0. 当前接续状态
 
+- **积分消耗报表空态修复（2026-12-15，随 v3.6.30 发布）**：
+  - 取证：报表只认 CodeArts 的 `wallets[].creditUsed`；WorkBuddy / DuMate / OfficeAce 等只回剩余余额，`extract_wallets` 拿不到快照，所以这张卡永远空。真实库里只有 4 个 `codearts-account-*` 有快照且 `credit_used` 恒 0；而账号页「今日消耗」（`daily_credit_burn`，余额下降口径）同一天是有数的（DuMate 50 份样本 1535.99→533.55）。
+  - 改动：`daily_credit_burn` 在余额读数变化时把当日结论（used/resets/samples）upsert 进报表的按天表 `account_credit_daily`（只对「没有 creditUsed」的账号写，CodeArts 仍由 `credit_snapshots` 的原钱包口径汇总，不双写）；`credit_snapshots::usage_by_day` 改为「按天表优先、含今天，明细只补按天表没有的 (账号, 日)」；`firstSnapshotAt` 取「明细最早」与「按天表最早」更早者；空态文案改为「没有测到积分消耗（余额读数有变化才算得出，充值或重置的那一段不计）」并补 en/ja/ko/pt-BR/zh-Hant 词典与合并产物。
+  - 验证：全量 `cargo test --lib` **995 passed / 0 failed**（`RUST_MIN_STACK=33554432`，Windows 默认栈会溢出既有的两个 gateway 用例）；`credit_snapshots` 33 passed、`daily_credit_burn` 6 passed（新增用例覆盖：余额口径按天行被报表读到、今天按天表优先不叠加、`firstSnapshotAt` 取按天表最早）；`ui-islands` tsc+build、i18n build 通过。
+  - 遗留：余额口径的消耗从 3.6.30 起才有账，升级前历史补不回来（余额明细只留 2 天）；账号页「今日消耗」逻辑不变。
 - **报表热力图横向滑条 + 积分消耗空态诊断（2026-12-15，滑条修复随 v3.6.29 发布）**：
   - 热力图滑条取证：`desktop-tauri/ui/css/page-report.css` 的 `.report-hm-scroll` 写了 `scrollbar-width: thin`，Chromium 121+ 因此弃用整站的自定义滚动条、换成带箭头的原生细滑条常亮；真正的溢出只是 53 列 `1fr` 在部分引擎里凑整出的几像素，落在末列空白格上看不见。悬停提示不是原因：`.report-hm-tooltip` 是 `position: fixed` 且挂在外层 `.report-hm-body`（`activity-panel.tsx:225`），实测显示前后 `scrollWidth` 都是 1177 不变。
   - 改动：去掉该容器的 `scrollbar-width: thin`「恢复移入才浮现」，`.report-hm-pt-wrap` 加 `overflow-x: clip` 裁掉凑整溢出。验证（Chromium 159 + 真实 report-page + 模拟一年热力图）：1536 宽下 `scrollWidth == clientWidth`（1177）；人为给网格加 3px 溢出时，有 clip 仍是 1177（不修则 1180 > 1177，必出滑条）；700 宽下 560 > 508 仍照常横向滚动。

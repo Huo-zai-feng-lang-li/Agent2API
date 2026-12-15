@@ -90,7 +90,7 @@ export function CreditPanel({ report, loading, error }: { report: CreditReport |
     <CardContent className='report-card-content'>
       {error ? <Empty className='report-error'>{t('读取积分报表失败：{error}', { error })}</Empty> : loading || (report && (
         report.accounts.length ? <CreditReadings report={report} count={count} daily={view === 'daily' && hasDaily} />
-          : <Empty>{report.firstSnapshotAt != null ? t('所选范围内未测得积分消耗（快照不足时无法计算）') : t('还没有积分快照：余额查询成功后开始记录')}</Empty>
+          : <Empty>{report.firstSnapshotAt != null ? t('所选范围内没有测到积分消耗（余额读数有变化才算得出，充值或重置的那一段不计）') : t('还没有积分快照：余额查询成功后开始记录')}</Empty>
       ))}
     </CardContent>
   </Card>
