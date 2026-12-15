@@ -7,11 +7,11 @@
 
 ## 0. 当前接续状态
 
-- **报表排行卡重叠与悬停溢出修复（2026-12-15，工作区未提交未发版）**：
+- **报表排行卡重叠与悬停溢出修复（2026-12-15，随 v3.6.28 发布）**：
   - 取证：`desktop-tauri/ui/css/page-report.css` 的数值列定宽 60px，而单元格内容是「tokens + 费用」且 `white-space: nowrap`，实测 83–89px（超宽时 `text-align: right` 退化成靠左溢出），于是费用压到占比列上、tokens 压住进度条末端；`desktop-tooltip.tsx` 每行文本是弹性子项，自动最小尺寸取「最长不可断片段」，账号 id（`workbuddy-account-` + 64 位哈希）把整行撑出 320px 气泡 —— 后者已在真实桌面窗口点开账号行提示截图确认。
   - 改动：数值列改 `minmax(<下限>, max-content)`（基础 / ≤1400 / ≤1180 / ≤767 四档同步）；费用文本从 Tailwind 工具类挪到 `.report-rank-cost`（11px、6px 间距）；进度条轨道加 `border-radius: var(--r-pill)`；提示文本 span 加 `min-w-0 [overflow-wrap:anywhere]`。涉及 `page-report.css`、`report/rank-panel.tsx`、`desktop-tooltip.tsx` 与重建后的 `ui/islands/ui.js`（`ui.css`、`login.js` 重建后无差异）。
   - 验证：`ui-islands` typecheck + build 通过；用本地静态服务挂真实 `ui/` 目录 + 模拟 `workbuddyDesktop.getStatsSummary`，在 1536 / 1366 / 1060 / 700 四个视口量取：数值文本不越列、不碰占比、不压进度条，列表无横向溢出，页面零报错；长 id 提示气泡 320×69，文本在气泡内换行。
-  - 遗留：未提交、未发版，已安装的桌面端仍是旧包；提示里仍显示完整账号 id（只修溢出，没动内容）。
+  - 状态：已随 v3.6.28 发布（tag 推 origin 后由本仓库 build.yml 自建构建）。已安装的桌面端需更新到新版才有变化；提示里仍显示完整账号 id（只修溢出，没动内容）。
 - 3.6.21 发布提交包含以下修复：总结/追问优先复用「AI 助手」当前对话模型；总结缓存升到 `v6` 失效旧结果；点击「AI 总结」或「继续问」都会把「总结 + 追问」整张卡滚到顶部，并在程序滚动期间锁住懒加载，避免旧请求把卡片顶走；请求详情关闭按钮与上/下条按钮统一为 `outline` 同组样式。
 - **3.6.21 之后追加修复（工作区未发布）**：总结/追问卡改为与筛选栏共用吸顶容器，删除 `scrollIntoView`，对话再长、懒加载补多少历史卡片都固定在 `DialogBody` 顶部可见；卡片限高 `62vh` 并内部滚动，打开追问时自动收起总结正文，输入框始终可见。详见 `.agents/plan-总结追问卡吸顶.md`。
 - **3.6.22 发布内容（准备中）**：上述吸顶修复 + 请求链路第一批性能优化（`verbose_hot` 热路径、下行 `TCP_NODELAY`、8 条固定 SQL `prepare_cached`、转发 body `mem::take`、启动预热路由快照、server release `opt-level=3`）。审计与验证见 `.agents/audit-2026-12-12-性能-请求链路.md`、`.agents/plan-性能修复.md`；`cargo check`、`cargo test --lib`（补栈 984/0）、`cargo check --release`、`ui-islands` typecheck/build 均通过。
