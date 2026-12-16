@@ -166,6 +166,7 @@ pub struct RpcAdapter {
     /// 握手时取回的能力位（本地缓存）。
     capabilities: proto::Capabilities,
     web_tool_emulation: bool,
+    web_tool_fallback: Option<crate::server::core::upstream::web_tools::Profile>,
     image_generation: bool,
     account_user_agent: bool,
     sms_login: bool,
@@ -192,6 +193,11 @@ impl RpcAdapter {
         host: Arc<Host>,
         info: proto::ProviderInfo,
     ) -> Self {
+        let web_tool_fallback = info.default_models.iter()
+            .find(|model| model["isDefault"] == true)
+            .and_then(crate::server::core::upstream::web_tools::Profile::from_model)
+            .or_else(|| info.default_models.iter()
+                .find_map(crate::server::core::upstream::web_tools::Profile::from_model));
         Self {
             id: leak_str(id),
             label: leak_str(info.label.clone()),
@@ -202,8 +208,8 @@ impl RpcAdapter {
             host,
             lease: None,
             binding: None,
-            web_tool_emulation: info.default_models.iter()
-                .any(|model| crate::server::core::upstream::web_tools::Profile::from_model(model).is_some()),
+            web_tool_emulation: web_tool_fallback.is_some(),
+            web_tool_fallback,
             capabilities: info.capabilities,
             image_generation: false,
             image_editing: false,
@@ -408,7 +414,7 @@ impl RpcAdapter {
             "provider": self.id,
             "method": "browser",
             "proxy": options.get("proxy").cloned().unwrap_or(Value::Null),
-            "proxy_override": options.get("proxy").is_some_and(Value::is_null),
+            "proxy_override": options.get("proxy_override").and_then(Value::as_bool).unwrap_or(false),
             "payload": options,
         });
         // 直接授权入口可能先向上游注册 OAuth 客户端，使用网络请求超时。
@@ -641,14 +647,22 @@ impl ProviderAdapter for RpcAdapter {
         self.metadata().web_search.clone()
     }
 
-    fn forwards_images(&self) -> bool { self.metadata().host.options.wasm.is_some() }
+    fn forwards_images(&self) -> bool {
+        self.metadata().host.options.wasm.is_some() || self.metadata().host.options.script
+    }
 
     fn forward_images<'a>(
         &'a self, account_id: &'a str, body: &'a Value, client_headers: &'a HeaderMap,
         proxy: Option<ResolvedProxy>, operation: crate::server::core::providers::images::ImageOperation,
         telemetry: &'a Arc<RequestTelemetry>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>> {
-        Box::pin(async move { self.wasm_images(account_id, body, client_headers, proxy, operation, telemetry).await })
+        Box::pin(async move {
+            if self.metadata().host.options.script {
+                self.script_images(account_id, body, client_headers, proxy, operation, telemetry).await
+            } else {
+                self.wasm_images(account_id, body, client_headers, proxy, operation, telemetry).await
+            }
+        })
     }
 
     fn build_image_request_async<'a>(
@@ -1156,7 +1170,15 @@ impl ProviderAdapter for RpcAdapter {
                 if account_id.is_empty() && action.starts_with("login.") {
                     if let Some(proxy) = payload.get("proxy") {
                         object.insert("proxy".into(), proxy.clone());
-                        object.insert("proxy_override".into(), Value::Bool(proxy.is_null()));
+                        object.insert(
+                            "proxy_override".into(),
+                            Value::Bool(
+                                payload
+                                    .get("proxy_override")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            ),
+                        );
                     }
                 }
             }
@@ -1358,7 +1380,11 @@ impl ProviderAdapter for RpcAdapter {
             super::wasm::catalog::ensure(self, account_id, body["model"].as_str().unwrap_or("")).await?;
             let execution = self.execution().await?;
             let prepared_tools = if execution.web_tool_emulation {
-                crate::server::core::upstream::web_tools::prepare(body, &execution.list_models())?
+                crate::server::core::upstream::web_tools::prepare(
+                    body,
+                    &execution.list_models(),
+                    execution.web_tool_fallback.as_ref(),
+                )?
             } else { None };
             let (body, tool_context) = match &prepared_tools {
                 Some(prepared) => (&prepared.body, prepared.context.is_some()),
@@ -1413,7 +1439,7 @@ impl ProviderAdapter for RpcAdapter {
             let strict = strict::applies(self.id);
             let mut params = Value::Object(params);
             // 不先降格proxy再apply；兼容JSON和可信来源使用同一次完整路径选择。
-            super::account_egress::apply_conversation(&mut params, proxy)?;
+            super::account_egress::apply_conversation(&mut params, proxy, !self.system_proxy_when_unset())?;
             let opening_call = async {
                 match trusted_call {
                     Some(call) => host.open_wasm_conversation(params, call).await,
@@ -1532,7 +1558,16 @@ impl ProviderAdapter for RpcAdapter {
                         }
                         let status = failure.status_code as u16;
                         let class = self.classify_error_async(status, &detail).await;
-                        let mut classified = conversation_error(status, class, &detail);
+                        let mut classified = conversation_error(status, class.clone(), &detail);
+                        if matches!(class, UpstreamErrorClass::Fatal { .. })
+                            && failure.code.as_deref().is_some_and(|c| matches!(
+                                c,
+                                "account_model_unavailable" | "account_model_permissions_unknown" | "model_not_available_for_account"
+                            ))
+                            && !failure.message.trim().is_empty()
+                        {
+                            classified.message = failure.message.clone();
+                        }
                         classified.code = failure.code;
                         classified = classified.with_optional_code(failure.upstream_code);
                         classified.plugin_metadata = failure.plugin_metadata;
@@ -2345,14 +2380,28 @@ impl RpcAdapter {
                 }
                 if !strict {
                     let status = u16::try_from(error.status_code).unwrap_or(502);
-                    let mut detail = serde_json::json!({ "message": error.message, "code": error.code });
+                    let mut detail = serde_json::json!({
+                        "message": error.message,
+                        "code": error.code,
+                        "providerCode": error.code,
+                        "upstreamCode": error.upstream_code,
+                    });
+                    if let Some(meta) = &error.plugin_metadata {
+                        if let Some(reset_at) = meta.reset_at { detail["resetAt"] = Value::from(reset_at); }
+                        if let Some(scope) = &meta.credential_scope { detail["credentialScope"] = Value::String(scope.clone()); }
+                        if let Some(code) = &meta.provider_code { detail["providerCode"] = Value::String(code.clone()); }
+                    }
                     if let Some(reset_at) = error.code.as_deref().and_then(|code| code.strip_prefix("provider_http:"))
                         .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
                         .and_then(|metadata| metadata["resetAt"].as_i64()) {
                         detail["resetAt"] = Value::from(reset_at);
                     }
+                    if let Some(secs) = error.retry_after_secs { detail["retryAfterSecs"] = Value::from(secs); }
                     let class = self.classify_error_async(status, &detail).await;
                     let mut classified = conversation_error(status, class, &detail);
+                    classified = classified.with_optional_code(error.upstream_code);
+                    if classified.plugin_metadata.is_none() { classified.plugin_metadata = error.plugin_metadata; }
+                    if classified.retry_after_secs.is_none() { classified.retry_after_secs = error.retry_after_secs; }
                     classified.code = Some("plugin_response_started".into());
                     return Err(classified);
                 }

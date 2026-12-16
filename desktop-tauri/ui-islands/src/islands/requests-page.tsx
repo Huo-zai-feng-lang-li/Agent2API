@@ -2,9 +2,9 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Alert, Badge, Button, SegmentedControl, Toggle,
+  Alert, Badge, Button, SegmentedControl, StatusDot, Toggle,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  Card, CardHeader, CardContent, Empty,
+  Card, CardContent, Empty, cn,
 } from '@ui'
 import {
   TableFooter,
@@ -15,7 +15,6 @@ import { t } from '../i18n'
 import { readCustomRange, saveCustomRange, validCustomRange } from '../../../ui-shared/date-range'
 import {
   ALL_CLIENTS,
-  UNKNOWN_CLIENT,
   AdvancedFiltersPopover,
   LogDateFilters,
   clientFilterValue,
@@ -30,23 +29,19 @@ import {
   headRow,
   isOk,
   isRunning,
-  providerLabelOf,
   rowIdentity,
   uniqueRowKeys,
   type RequestEntry,
   type VisibleColumn,
 } from './requests/request-cells'
-import { RequestQuickFacets, type RequestSummary } from './requests/request-summary-bar'
+import { type RequestSummary } from './requests/request-summary-bar'
 import {
-  ALL_ORIGIN_LABEL,
   ALL_STATUS_LABEL,
   ALL_STREAM_LABEL,
   CUSTOM_RANGE_KEY,
   DEFAULT_FILTERS,
   DEFAULT_RANGE,
-  EVENT_LABEL,
   FILTER_OPTIONS_TTL_MS,
-  ORIGIN_OPTIONS,
   PAGE_SIZES,
   RANGES,
   RANGE_OPTIONS,
@@ -54,6 +49,7 @@ import {
   STREAM_OPTIONS,
   buildFilterParams,
   ensureRequestColumns,
+  getRequestHeaderAlign,
   getVisibleRequestColumns,
   initialRequestPageSize,
   loadSavedFilters,
@@ -285,6 +281,7 @@ function RequestsPage() {
           ...DEFAULT_FILTERS,
           model: query.model || '',
           client: query.client === undefined ? ALL_CLIENTS : clientFilterValue(query.client),
+          clientIp: query.clientIp || '',
           apiKey: query.apiKey || '',
         }
         persistFilters(applyFilters(next))
@@ -416,15 +413,6 @@ function RequestsPage() {
     void loadPanel({ resetPage: true })
   }
 
-  function onToggleFailedFacet(): void {
-    if (!runningOnly && filters.status === 'error') {
-      onSelectChange({ status: '' })
-      return
-    }
-    if (current.runningOnly) applyRunningOnly(false)
-    onSelectChange({ status: 'error' })
-  }
-
   function openEntryDetail(entry: RequestEntry, index: number): void {
     const id = entry.id ? String(entry.id) : ''
     if (!id && !entry.hasClientEvidence && !entry.clientEvidence && !entry.rowId) return
@@ -466,31 +454,8 @@ function RequestsPage() {
     return [filters.model, ...modelOptions]
   }, [filters.model, modelOptions])
 
-  const activeChips: { key: string; label: string; clear: () => void }[] = []
-  if (filters.origin) {
-    const originName = ORIGIN_OPTIONS.find(item => item.value === filters.origin)?.label || filters.origin
-    activeChips.push({ key: 'origin', label: `${t('通道')}：${originName}`, clear: () => onSelectChange({ origin: '' }) })
-  }
-  if (filters.client !== ALL_CLIENTS) {
-    const clientName = clientOptions.find(item => clientFilterValue(item.value) === filters.client)?.label
-      || (filters.client === UNKNOWN_CLIENT ? t('未记录客户端') : filters.client)
-    activeChips.push({ key: 'client', label: `${t('来源')}：${clientName}`, clear: () => onSelectChange({ client: ALL_CLIENTS }) })
-  }
-  if (filters.provider) {
-    const providerName = providerOptions.find(item => item.value === filters.provider)?.label || providerLabelOf(filters.provider)
-    activeChips.push({ key: 'provider', label: `${t('提供商')}：${providerName}`, clear: () => onSelectChange({ provider: '' }) })
-  }
-  if (filters.model) {
-    activeChips.push({ key: 'model', label: `${t('模型')}：${filters.model}`, clear: () => onSelectChange({ model: '' }) })
-  }
-  if (filters.apiKey) {
-    const keyName = apiKeyOptions.find(item => item.value === filters.apiKey)?.label || filters.apiKey
-    activeChips.push({ key: 'apiKey', label: `Key：${keyName}`, clear: () => onSelectChange({ apiKey: '' }) })
-  }
-  if (filters.event && !data.summary) {
-    const eventName = EVENT_LABEL[filters.event] || filters.event
-    activeChips.push({ key: 'event', label: `${t('网关处理')}：${eventName}`, clear: () => onSelectChange({ event: '' }) })
-  }
+  const statusActive = !runningOnly && Boolean(filters.status)
+  const streamActive = Boolean(filters.stream)
 
   const showErrorInline = !columns.some(column => column.key === 'error')
   const statusHidden = !columns.some(column => column.key === 'process')
@@ -536,18 +501,9 @@ function RequestsPage() {
   return (
     <Card render={<section />} className='panel req-panel'>
       <PageAutoRefresh id='requestsAutoRefresh' settings={auto} onRefresh={() => loadPanel()} />
-      <CardHeader className='panel-head'>
-        <h2>{t('请求日志列表')}</h2>
-        <Badge id='req-badge' variant='outline' data-tone=''>{badgeText + liveText}</Badge>
-        <span className='panel-sub'>{t('按时间倒序，点击行查看详情')}</span>
-        <div className='head-actions'>
-          <Button id='btn-req-clear' variant='destructive'
-            onClick={() => { void shared().wbRequestClearModal?.open?.() }}>{t('清理')}</Button>
-        </div>
-      </CardHeader>
 
-      <CardContent className='panel-body'>
-        <div className='log-filters req-toolbar'>
+      <CardContent className='panel-body req-panel-body'>
+        <div className='log-filters req-toolbar req-unified-toolbar'>
           <SegmentedControl options={RANGE_OPTIONS} value={range} onValueChange={onRangeChange}
             aria-label={t('请求日志时间范围')} className='shrink-0' />
           {range === 'custom' && dates ? <LogDateFilters dates={dates} onChange={next => {
@@ -557,9 +513,11 @@ function RequestsPage() {
             void loadPanel({ resetPage: true })
           }} onClear={() => onRangeChange(DEFAULT_RANGE)} /> : null}
 
+          <span className='req-toolbar-divider' aria-hidden='true' />
+
           <Select value={filters.status} disabled={runningOnly}
             onValueChange={next => onSelectChange({ status: String(next ?? '') })}>
-            <SelectTrigger id='req-status' className='min-w-[106px]'
+            <SelectTrigger id='req-status' className={cn('min-w-[98px]', statusActive && 'req-filter-active')}
               title={runningOnly ? t('「仅看进行中」开启时，状态固定为进行中') : t('按请求结果筛选')}
               aria-label={t('按请求结果筛选')}>
               <SelectValue>
@@ -575,7 +533,7 @@ function RequestsPage() {
 
           <Select value={filters.stream}
             onValueChange={next => onSelectChange({ stream: String(next ?? '') })}>
-            <SelectTrigger id='req-stream' className='min-w-[102px]'
+            <SelectTrigger id='req-stream' className={cn('min-w-[96px]', streamActive && 'req-filter-active')}
               aria-label={t('按传输方式筛选')}>
               <SelectValue>
                 {STREAM_OPTIONS.find(item => item.value === filters.stream)?.label ?? ALL_STREAM_LABEL}
@@ -588,21 +546,6 @@ function RequestsPage() {
             </SelectContent>
           </Select>
 
-          <Select value={filters.origin}
-            onValueChange={next => onSelectChange({ origin: String(next ?? '') })}>
-            <SelectTrigger id='req-origin' className='min-w-[106px]'
-              aria-label={t('按记录来源筛选')}>
-              <SelectValue>
-                {ORIGIN_OPTIONS.find(item => item.value === filters.origin)?.label ?? ALL_ORIGIN_LABEL}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {ORIGIN_OPTIONS.map(option => (
-                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
           <AdvancedFiltersPopover
             filters={filters}
             providers={providerSelectOptions}
@@ -610,40 +553,37 @@ function RequestsPage() {
             clients={clientOptions}
             apiKeys={apiKeyOptions}
             onChange={onSelectChange}
-            onClearAll={() => onSelectChange({ client: ALL_CLIENTS, provider: '', model: '', apiKey: '' })}
+            onClearAll={() => onSelectChange({ client: ALL_CLIENTS, clientIp: '', provider: '', model: '', apiKey: '', origin: '', event: '' })}
           />
 
-          <Toggle id='btn-req-running' variant='outline' size='default' pressed={runningOnly}
+          <Toggle
+            id='btn-req-running'
+            variant='outline'
+            size='default'
+            pressed={runningOnly}
             onPressedChange={onRunningOnlyChange}
-            title={t('只显示正在转发中的请求（状态列按阶段显示：连接中 / 等待响应 / 响应中 / 重试中，耗时列显示已用时）')}>
-            {t('仅看进行中')}
+            title={t('只显示正在转发中的请求（状态列按阶段显示：连接中 / 等待响应 / 响应中 / 重试中，耗时列显示已用时）')}
+          >
+            {data.running > 0 ? (
+              <StatusDot pulse className={cn('size-[5px]', runningOnly ? 'bg-current' : 'bg-info')} />
+            ) : null}
+            <span>{t('仅看进行中')}</span>
+            {data.running > 0 ? (
+              <span className='req-running-cnt'>{data.running}</span>
+            ) : null}
           </Toggle>
 
           <div className='spacer' />
-          {data.summary && !data.error ? (
-            <RequestQuickFacets
-              summary={data.summary}
-              status={filters.status}
-              stream={filters.stream}
-              event={filters.event}
-              runningOnly={runningOnly}
-              onToggleFailed={onToggleFailedFacet}
-              onToggleNonStream={() => onSelectChange({ stream: filters.stream === 'non_stream' ? '' : 'non_stream' })}
-              onToggleEvent={kind => onSelectChange({ event: filters.event === kind ? '' : kind })}
-            />
-          ) : null}
-        </div>
 
-        {activeChips.length > 0 ? (
-          <div className='req-filter-chips'>
-            {activeChips.map(chip => (
-              <span key={chip.key} className='req-filter-chip'>
-                <span>{chip.label}</span>
-                <button type='button' onClick={chip.clear} aria-label={t('清除筛选')}>×</button>
-              </span>
-            ))}
+          <Badge id='req-badge' variant='outline' data-tone='' className='req-count-badge'>
+            {badgeText + liveText}
+          </Badge>
+
+          <div className='req-toolbar-actions head-actions'>
+            <Button id='btn-req-clear' variant='destructive'
+              onClick={() => { void shared().wbRequestClearModal?.open?.() }}>{t('清理')}</Button>
           </div>
-        ) : null}
+        </div>
 
         {data.loaded && !data.error && !data.requestLogEnabled ? (
           <Alert variant='warning' className='mb-3 flex flex-wrap items-center justify-between gap-3'>
@@ -665,7 +605,7 @@ function RequestsPage() {
           {data.error
             ? <Empty className='log-empty'>{data.error}</Empty>
             : data.entries.length
-              ? [headRow(columns, namesHidden), ...rows]
+              ? [headRow(columns, namesHidden, getRequestHeaderAlign()), ...rows]
               : <Empty className='log-empty'>{emptyText(data)}</Empty>}
         </div>
       </CardContent>

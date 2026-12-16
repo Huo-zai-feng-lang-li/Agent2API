@@ -131,6 +131,7 @@ pub async fn dispatch_model_action(
     key_scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Body,
 ) -> Response {
     let decoded = percent_decode_path(&raw_spec);
@@ -165,6 +166,7 @@ pub async fn dispatch_model_action(
                 key_scope,
                 key_identity,
                 key_source,
+                client_ip,
                 bytes,
             ))
             .await
@@ -219,11 +221,12 @@ async fn handle_generate(
     key_scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
     let started_at = logging::now_ms();
-    let mut source = pipeline::request_source(&headers, key_identity);
+    let mut source = pipeline::request_source(&headers, key_identity, client_ip);
     let action = if stream {
         "streamGenerateContent"
     } else {
@@ -234,7 +237,9 @@ async fn handle_generate(
     let parsed = serde_json::from_slice::<Value>(&body).ok();
     let Some(raw) = parsed.filter(Value::is_object) else {
         let error = GatewayError::bad_request("请求体必须是 JSON 对象");
-        record_early_failure(&state, started_at, &raw_model, "", "gemini", &source, &error);
+        record_early_failure(
+            &state, started_at, &raw_model, "", "gemini", &source, &error,
+        );
         return gemini_error_response(&error);
     };
     // 头部识别失败时，用 systemInstruction 的自述补显示来源（不动 behavior_client）
@@ -244,7 +249,9 @@ async fn handle_generate(
         Ok(pair) => pair,
         Err(message) => {
             let error = GatewayError::bad_request(message);
-            record_early_failure(&state, started_at, &raw_model, "", "gemini", &source, &error);
+            record_early_failure(
+                &state, started_at, &raw_model, "", "gemini", &source, &error,
+            );
             return gemini_error_response(&error);
         }
     };
@@ -259,7 +266,9 @@ async fn handle_generate(
         .is_some_and(|messages| !messages.is_empty());
     if !has_messages {
         let error = GatewayError::bad_request("contents 必须包含至少一条消息");
-        record_early_failure(&state, started_at, &raw_model, "", "gemini", &source, &error);
+        record_early_failure(
+            &state, started_at, &raw_model, "", "gemini", &source, &error,
+        );
         return gemini_error_response(&error);
     }
 
@@ -357,17 +366,17 @@ async fn handle_generate(
                 .note_attempt_notice("同协议原生转发不自动拼接续写，保留上游原始结束原因与签名");
             Ok(ForwardOutcome::Native(response))
         }
-        (Some(context), Ok(ForwardOutcome::Stream { status, stream })) => Ok(
-            ForwardOutcome::Stream {
+        (Some(context), Ok(ForwardOutcome::Stream { status, stream })) => {
+            Ok(ForwardOutcome::Stream {
                 status,
                 stream: context.stream(stream),
-            },
-        ),
-        (Some(context), Ok(ForwardOutcome::Completion { body })) => Ok(
-            ForwardOutcome::Completion {
+            })
+        }
+        (Some(context), Ok(ForwardOutcome::Completion { body })) => {
+            Ok(ForwardOutcome::Completion {
                 body: context.complete(body).await,
-            },
-        ),
+            })
+        }
         (_, result) => result,
     };
 

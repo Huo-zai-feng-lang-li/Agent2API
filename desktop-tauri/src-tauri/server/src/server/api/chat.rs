@@ -79,6 +79,7 @@ pub async fn chat_completions(
     key_scope: Option<Extension<crate::server::core::key_scope::KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
@@ -86,12 +87,20 @@ pub async fn chat_completions(
     let started_at = logging::now_ms();
     // 请求来源客户端（UA 识别，见 `core::client`）：在 headers 被 move 进转发层
     // 之前先判好，早失败路径与收尾记账共用同一个值
-    let mut request_source = pipeline::request_source(&headers, key_identity);
+    let mut request_source = pipeline::request_source(&headers, key_identity, client_ip);
     // ① body 必须是 JSON 对象（数组/标量/null 都算非法）
     let parsed = serde_json::from_slice::<Value>(&body).ok();
     let Some(mut payload) = parsed.filter(Value::is_object) else {
         let error = GatewayError::bad_request("请求体必须是 JSON 对象");
-        record_early_failure(&state, started_at, "", "", "chat_completions", &request_source, &error);
+        record_early_failure(
+            &state,
+            started_at,
+            "",
+            "",
+            "chat_completions",
+            &request_source,
+            &error,
+        );
         return error.payload_response();
     };
     // 头部识别认不出时，从 system prompt 的身份自述补充「来源」显示（不动转发行为）
@@ -105,13 +114,24 @@ pub async fn chat_completions(
         let error = GatewayError::bad_request("缺少 messages 数组");
         let model = model_field_text(&payload);
         let reasoning = pipeline::client_reasoning_of(&payload);
-        record_early_failure(&state, started_at, &model, &reasoning, "chat_completions", &request_source, &error);
+        record_early_failure(
+            &state,
+            started_at,
+            &model,
+            &reasoning,
+            "chat_completions",
+            &request_source,
+            &error,
+        );
         return error.payload_response();
     }
 
     let method = "POST";
     let path = "/v1/chat/completions";
-    let stream = payload.get("stream").map(|value| value == &Value::Bool(true)).unwrap_or(false);
+    let stream = payload
+        .get("stream")
+        .map(|value| value == &Value::Bool(true))
+        .unwrap_or(false);
     let message_count = payload
         .get("messages")
         .and_then(Value::as_array)
@@ -134,15 +154,30 @@ pub async fn chat_completions(
     // 下游等级与下游模型名同一时机采集（payload 被就地改写前；改写只动 model，
     // 两边前后一致，见 client_reasoning_of 的说明）
     let client_reasoning = pipeline::client_reasoning_of(&payload);
-    let compact_client = compact_routing::client_for_request(&request_source.behavior_client, &payload, RequestFormat::Chat);
+    let compact_client = compact_routing::client_for_request(
+        &request_source.behavior_client,
+        &payload,
+        RequestFormat::Chat,
+    );
     // 标题请求只在不命中压缩时判：两者都是「把这条请求换成便宜模型」，同时命中会互相覆盖。
     let special = if compact_client.is_some() {
         super::request_prepare::SpecialRoute::compact(compact_client)
     } else {
         super::request_prepare::SpecialRoute::title(title_routing::client_for_request(
-            &request_source.behavior_client, &headers, &payload, false))
+            &request_source.behavior_client,
+            &headers,
+            &payload,
+            false,
+        ))
     };
-    let requested_model = match super::request_prepare::resolve_client_model(&state, &mut payload, scope.as_ref(), special).await {
+    let requested_model = match super::request_prepare::resolve_client_model(
+        &state,
+        &mut payload,
+        scope.as_ref(),
+        special,
+    )
+    .await
+    {
         Ok(model) => model,
         Err(error) => {
             record_early_failure(
@@ -167,7 +202,9 @@ pub async fn chat_completions(
     );
 
     // 原始请求的去重键已在模型改写前计算。
-    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
+    let telemetry = Arc::new(RequestTelemetry::with_model_key(
+        key_source.map(|Extension(source)| source),
+    ));
     telemetry.note_downstream_request_id(&headers);
     telemetry.capture_prompt_request(&request_source, &client_model);
     // 「进行中」行：模型解析已成功、转发即将开始 —— 先插一条 status=0 的明细，
@@ -177,16 +214,17 @@ pub async fn chat_completions(
     // —— 它与调试报文、收尾记账用的是同一个。
     let telemetry_id = telemetry.snapshot().id;
     super::request_prepare::record_started(
-            state.request_stats(),
-            &telemetry_id,
-            started_at,
-            &requested_model,
-            &client_model,
-            &client_reasoning,
-            "chat_completions",
-            &request_source,
-            false,
-        ).await;
+        state.request_stats(),
+        &telemetry_id,
+        started_at,
+        &requested_model,
+        &client_model,
+        &client_reasoning,
+        "chat_completions",
+        &request_source,
+        false,
+    )
+    .await;
     // ── 手动终止的取消令牌（本次新增）────────────────────────────
     // 登记在进程级注册表里（键 = 上面这个 id），详情页的「终止请求」按它
     // 找到这条在途请求；转发链的每个等待点 select 它。注销见
@@ -244,13 +282,26 @@ pub async fn chat_completions(
     match outcome {
         Ok(ForwardOutcome::Native(response)) => {
             let context = RecordContext {
-                stats, telemetry, started_at, model: requested_model.clone(), client_model,
-                client_reasoning, client_protocol: "chat_completions".to_string(), status: i64::from(response.status), raw_request, raw_response: None,
-                is_test: false, is_stream: false, source: request_source,
+                stats,
+                telemetry,
+                started_at,
+                model: requested_model.clone(),
+                client_model,
+                client_reasoning,
+                client_protocol: "chat_completions".to_string(),
+                status: i64::from(response.status),
+                raw_request,
+                raw_response: None,
+                is_test: false,
+                is_stream: false,
+                source: request_source,
             };
             super::protocol::native_response::respond(response, context, &mut guard)
         }
-        Ok(ForwardOutcome::Stream { status, stream: source }) => {
+        Ok(ForwardOutcome::Stream {
+            status,
+            stream: source,
+        }) => {
             // 流式：记账**不能**在这里做 —— 这里只是「响应头已就绪」，
             // 内容还在下发。包装一层，由流自己在跑完/被丢弃时记账
             //
@@ -384,13 +435,18 @@ pub async fn chat_completions(
 /// `/v1/models` 不消耗模型额度，未携带 Key 时可读取公开清单。
 /// 携带 Key 时必须有效，列表按同一份鉴权结果的白名单过滤。
 pub async fn list_models(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let scope = if headers.contains_key("x-api-key") || headers.contains_key(axum::http::header::AUTHORIZATION) {
+    let scope = if headers.contains_key("x-api-key")
+        || headers.contains_key(axum::http::header::AUTHORIZATION)
+    {
         match super::model_access::authenticate(&headers, "") {
             Ok(access) => access.scope,
             Err(error) => return error.payload_response(),
         }
-    } else { None };
-    let body = crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
+    } else {
+        None
+    };
+    let body =
+        crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
     // 异步刷新模型目录，不阻塞响应（对照 Node 的 `void refreshModelCatalog()`）
     spawn_catalog_refresh(&state);
     // Anthropic 客户端（Claude Code / Claude Desktop）走同一路径，但它们
@@ -407,6 +463,29 @@ pub async fn list_models(State(state): State<ServerState>, headers: HeaderMap) -
         return json_response(anthropic_models_view(&body));
     }
     raw_json(body)
+}
+
+/// GET /claude-desktop/v1/models —— Claude Desktop 3P 专用模型发现入口。
+/// 与 `/v1/models` 共用可选 Key 鉴权与 `KeyScope` 过滤，并将非 Claude 角色模型无状态编码为
+/// Claude Desktop 认可的安全路由 ID，避免触发客户端 fail-all 校验拒收整组模型。
+pub async fn list_claude_desktop_models(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let scope = if headers.contains_key("x-api-key")
+        || headers.contains_key(axum::http::header::AUTHORIZATION)
+    {
+        match super::model_access::authenticate(&headers, "") {
+            Ok(access) => access.scope,
+            Err(error) => return error.payload_response(),
+        }
+    } else {
+        None
+    };
+    let body =
+        crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
+    spawn_catalog_refresh(&state);
+    json_response(crate::server::core::claude_desktop_models::desktop_models_view(&body))
 }
 
 /// 把聚合目录的 OpenAI 形态转成 Anthropic 原生列表形态。
@@ -431,7 +510,11 @@ fn anthropic_models_view(body: &Value) -> Value {
         let id = item.get("id").map(text_of).unwrap_or_default();
         let display = {
             let name = item.get("name").map(text_of).unwrap_or_default();
-            if name.is_empty() { id.clone() } else { name }
+            if name.is_empty() {
+                id.clone()
+            } else {
+                name
+            }
         };
         let mut entry = match item.as_object() {
             Some(map) => map.clone(),
@@ -442,7 +525,10 @@ fn anthropic_models_view(body: &Value) -> Value {
         entry.insert("display_name".to_string(), Value::String(display));
         // created_at：Anthropic 用 ISO-8601 字符串；本地目录没有创建时间，
         // 用「目录最近刷新时刻」代替（比编一个假日期诚实），拿不到就省略
-        if let Some(refreshed) = body.pointer("/meta/lastRefreshedAt").and_then(Value::as_i64) {
+        if let Some(refreshed) = body
+            .pointer("/meta/lastRefreshedAt")
+            .and_then(Value::as_i64)
+        {
             if refreshed > 0 {
                 if let Some(utc) = chrono::DateTime::from_timestamp_millis(refreshed) {
                     entry.insert(
@@ -454,8 +540,16 @@ fn anthropic_models_view(body: &Value) -> Value {
         }
         data.push(Value::Object(entry));
     }
-    let first = data.first().and_then(|item| item.get("id")).cloned().unwrap_or(Value::Null);
-    let last = data.last().and_then(|item| item.get("id")).cloned().unwrap_or(Value::Null);
+    let first = data
+        .first()
+        .and_then(|item| item.get("id"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let last = data
+        .last()
+        .and_then(|item| item.get("id"))
+        .cloned()
+        .unwrap_or(Value::Null);
     json!({
         "data": data,
         "has_more": false,
@@ -524,7 +618,10 @@ pub fn spawn_catalog_refresh(state: &ServerState) {
     }
     let store = state.store().clone();
     crate::spawn_task(async move {
-        let mut request = crate::server::core::maintenance::Request::full(crate::server::core::maintenance::MODEL, false);
+        let mut request = crate::server::core::maintenance::Request::full(
+            crate::server::core::maintenance::MODEL,
+            false,
+        );
         request.source = "passive";
         if let Err(error) = crate::server::core::maintenance::execute(&store, request).await {
             crate::server::logging::verbose("[Maintenance]", &error);

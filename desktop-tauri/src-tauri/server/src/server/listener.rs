@@ -10,6 +10,7 @@ use axum::{serve::ListenerExt, Router};
 use crate::port_conflict::{ConflictKind, PortConflict};
 
 use super::shutdown::{Role, Shared, TaskGuard};
+use super::tls::{self, TlsListener};
 use super::{http, logging, ServerState};
 
 /// accept 因资源不足失败后，等多久再试一次。
@@ -21,9 +22,17 @@ pub(super) struct Bound {
     pub(super) role: Role,
     socket: TcpListener,
     router: Router,
+    tls: Option<tls::Acceptor>,
 }
 
 pub(super) fn bind(state: &ServerState) -> Result<Vec<Bound>, PortConflict> {
+    // 桌面壳依赖本机 HTTP。仅独立服务端读取证书，配置错误时不能降级为明文。
+    let tls = if state.local_panel {
+        None
+    } else {
+        tls::from_env()
+            .map_err(|error| PortConflict::new(ConflictKind::Other, state.port, None, &error))?
+    };
     let panel_port = state.panel_port.filter(|port| *port != state.port);
     let main_router = if panel_port.is_some() {
         http::gateway_router(state.clone())
@@ -36,6 +45,7 @@ pub(super) fn bind(state: &ServerState) -> Result<Vec<Bound>, PortConflict> {
         role: Role::Main,
         socket: main,
         router: main_router,
+        tls: tls.clone(),
     }];
     if let Some((port, router)) = panel_router {
         // 第二端口失败时main随本地变量释放，尚未spawn任何serve或关闭任务。
@@ -44,6 +54,7 @@ pub(super) fn bind(state: &ServerState) -> Result<Vec<Bound>, PortConflict> {
             role: Role::Panel,
             socket,
             router,
+            tls,
         });
     }
     Ok(listeners)
@@ -84,7 +95,10 @@ fn is_resource_shortage(error: &std::io::Error) -> bool {
     }
     #[cfg(unix)]
     {
-        matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS))
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS)
+        )
     }
     #[cfg(windows)]
     {
@@ -99,10 +113,13 @@ fn is_resource_shortage(error: &std::io::Error) -> bool {
 
 /// 判定一次 accept 失败属于哪一类。
 fn accept_failure(error: &std::io::Error) -> AcceptFailure {
-    if matches!(error.kind(), std::io::ErrorKind::ConnectionRefused
-        | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
-        | std::io::ErrorKind::Interrupted)
-    {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::Interrupted
+    ) {
         AcceptFailure::Retry
     } else if is_resource_shortage(error) {
         // fd 或缓冲区暂时不够不是监听失败：资源一放开，同一个监听套接字照样能接。
@@ -215,6 +232,7 @@ pub(super) async fn serve(bound: Bound, shared: Arc<Shared>, guard: TaskGuard) {
         role,
         socket,
         router,
+        tls,
     } = bound;
     if shared.stopping() {
         drop(socket);
@@ -245,24 +263,33 @@ pub(super) async fn serve(bound: Bound, shared: Arc<Shared>, guard: TaskGuard) {
         shared: shared.clone(),
         role,
         recovery: AcceptRecovery::default(),
-    }
-    // Axum为TapIo保留Addr的ConnectInfo实现；依旧向原handler提供SocketAddr。
-    //
-    // 顺手关掉 Nagle：这是**下行**方向（网关 → 客户端）唯一的套接字，
-    // 流式响应每片只有几十到几百字节，攒包 + 延迟 ACK 会让「一个字一个字蹦」
-    // 的观感变成「一小撮一小撮蹦」（典型 0–40 ms 的停顿）。只动发包时机，
-    // 不改一个字节；上行（reqwest）默认已经开了 nodelay。
-    .tap_io(|stream: &mut tokio::net::TcpStream| {
-        let _ = stream.set_nodelay(true);
-    });
-    let result = axum::serve(
-        socket,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    };
+    // TapIo 保留 SocketAddr，可信反代判断仍使用原始 TCP 对端。
+    let shutdown = async move {
         stop.requested().await;
-    })
-    .await;
+    };
+    let result = if let Some(acceptor) = tls {
+        let router = router.layer(axum::middleware::from_fn(tls::https_context));
+        let socket = TlsListener::new(socket, acceptor)
+            .tap_io(|_: &mut tokio_rustls::server::TlsStream<tokio::net::TcpStream>| {});
+        axum::serve(
+            socket,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .await
+    } else {
+        // 关掉下行 Nagle：流式响应每片很小，避免攒包 + 延迟 ACK 造成卡顿。
+        let socket = socket.tap_io(|stream: &mut tokio::net::TcpStream| {
+            let _ = stream.set_nodelay(true);
+        });
+        axum::serve(
+            socket,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .await
+    };
     let confirmed = result.is_ok();
     let result = result.map_err(|error| format!("{}服务异常退出: {error}", role.label()));
     // axum 0.8.9正常返回前关闭accept并等连接任务退出；panic/drop由外层guard记未知。
@@ -299,7 +326,11 @@ mod tests {
         );
         #[cfg(windows)]
         // WSAENOBUFS
-        errors.extend([10055i32].into_iter().map(std::io::Error::from_raw_os_error));
+        errors.extend(
+            [10055i32]
+                .into_iter()
+                .map(std::io::Error::from_raw_os_error),
+        );
         errors
     }
 
@@ -335,14 +366,20 @@ mod tests {
             std::io::ErrorKind::Interrupted,
         ] {
             let error = std::io::Error::from(kind);
-            assert!(matches!(accept_failure(&error), AcceptFailure::Retry), "{kind:?}");
+            assert!(
+                matches!(accept_failure(&error), AcceptFailure::Retry),
+                "{kind:?}"
+            );
         }
     }
 
     #[test]
     fn broken_listener_accept_error_still_requests_shutdown() {
         for error in [broken_listener_error(), std::io::Error::other("监听已关闭")] {
-            assert!(matches!(accept_failure(&error), AcceptFailure::Fatal), "{error}");
+            assert!(
+                matches!(accept_failure(&error), AcceptFailure::Fatal),
+                "{error}"
+            );
         }
     }
 
@@ -358,7 +395,11 @@ mod tests {
     async fn broken_listener_accept_error_requests_shutdown() {
         let shared = Shared::isolated();
         let mut recovery = AcceptRecovery::default();
-        assert!(!recovery.absorb(&shared, Role::Main, &broken_listener_error()).await);
+        assert!(
+            !recovery
+                .absorb(&shared, Role::Main, &broken_listener_error())
+                .await
+        );
         assert!(shared.stopping());
     }
 
@@ -370,11 +411,19 @@ mod tests {
         let wait = recovery.absorb(&shared, Role::Main, &error);
         tokio::pin!(wait);
         // 等待已经开始：此刻还没结束，也没有请求关停。
-        assert_eq!(wait.as_mut().now_or_never(), None, "资源不足后不该立刻有结论");
+        assert_eq!(
+            wait.as_mut().now_or_never(),
+            None,
+            "资源不足后不该立刻有结论"
+        );
         assert!(!shared.stopping());
         shared.request_shutdown();
         // 停止请求要立刻打断等待。不等等待自然结束，所以结论与机器快慢无关。
-        assert_eq!(wait.as_mut().now_or_never(), Some(false), "停止请求必须打断等待");
+        assert_eq!(
+            wait.as_mut().now_or_never(),
+            Some(false),
+            "停止请求必须打断等待"
+        );
     }
 
     /// 连接抖动：让出一次调度后继续，不等待、也不请求关停（与改动前相同）。
@@ -383,7 +432,10 @@ mod tests {
         let shared = Shared::isolated();
         let mut recovery = AcceptRecovery::default();
         let error = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
-        assert!(recovery.absorb(&shared, Role::Main, &error).await, "连接抖动后监听应当继续");
+        assert!(
+            recovery.absorb(&shared, Role::Main, &error).await,
+            "连接抖动后监听应当继续"
+        );
         assert!(!shared.stopping());
     }
 
@@ -392,12 +444,21 @@ mod tests {
         let start = Instant::now();
         let mut recovery = AcceptRecovery::default();
         // 第一次立刻记，运维才知道新连接为什么进不来。
-        assert!(recovery.claim_shortage_log(start), "第一次资源不足必须记日志");
+        assert!(
+            recovery.claim_shortage_log(start),
+            "第一次资源不足必须记日志"
+        );
         // 之后间隔内的反复是同一件事：连接数在 fd 上限附近抖动时每次等待都会撞上，不能逐次记。
         assert!(!recovery.claim_shortage_log(start + Duration::from_millis(100)));
-        assert!(!recovery.claim_shortage_log(start + SHORTAGE_LOG_INTERVAL - Duration::from_millis(1)));
+        assert!(
+            !recovery.claim_shortage_log(start + SHORTAGE_LOG_INTERVAL - Duration::from_millis(1))
+        );
         // 一直没恢复要按时再报，否则看不出它还没好。
-        assert!(recovery.claim_shortage_log(start + SHORTAGE_LOG_INTERVAL), "到间隔必须再报一次");
-        assert!(!recovery.claim_shortage_log(start + SHORTAGE_LOG_INTERVAL + Duration::from_millis(100)));
+        assert!(
+            recovery.claim_shortage_log(start + SHORTAGE_LOG_INTERVAL),
+            "到间隔必须再报一次"
+        );
+        assert!(!recovery
+            .claim_shortage_log(start + SHORTAGE_LOG_INTERVAL + Duration::from_millis(100)));
     }
 }

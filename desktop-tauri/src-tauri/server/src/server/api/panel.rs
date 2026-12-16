@@ -41,7 +41,8 @@ fn body_str<'a>(payload: &'a serde_json::Value, field: &str) -> String {
 
 /// 验证失败不计入密码失败次数；校验方式只由服务端配置决定。
 async fn check_captcha(payload: &serde_json::Value, local_panel: bool) -> Result<(), Response> {
-    crate::server::panel_captcha::verify(payload, local_panel).await
+    crate::server::panel_captcha::verify(payload, local_panel)
+        .await
         .map_err(|(status, message)| errors::management_error(status, message))
 }
 
@@ -60,6 +61,12 @@ async fn check_captcha(payload: &serde_json::Value, local_panel: bool) -> Result
 /// 于是「谁能锁死管理员」这件事与攻击者的努力程度无关，只与是否踩中
 /// 那个共享桶有关。
 fn client_ip(headers: &HeaderMap, addr: SocketAddr) -> IpAddr {
+    // 优先走上游可信反代白名单；未命中时兼容本地 CF 隧道（loopback 对端 + CF-Connecting-IP）。
+    let peer = crate::server::trusted_proxies::normalize_ip(addr.ip());
+    let resolved = crate::server::trusted_proxies::resolve_client_ip(addr, headers);
+    if resolved != peer {
+        return resolved;
+    }
     let trust_proxy = crate::server::core::security_store::current_config().trust_proxy_headers;
     crate::server::core::ip_util::extract_client_ip(headers, Some(addr.ip()), trust_proxy)
         .parse()
@@ -88,7 +95,9 @@ pub async fn captcha_challenge(
     match altcha::challenge(state.local_panel, source) {
         Ok(challenge) => crate::server::http::raw_json(challenge),
         Err(altcha::IssueError::Disabled) => errors::management_error(400, "机器人校验未启用"),
-        Err(altcha::IssueError::Busy) => errors::management_error(429, "人机验证请求过多，请稍后重试"),
+        Err(altcha::IssueError::Busy) => {
+            errors::management_error(429, "人机验证请求过多，请稍后重试")
+        }
     }
 }
 
@@ -145,10 +154,7 @@ fn probe_is_currently_valid(received: &[String]) -> bool {
     }
 }
 
-fn tokens_in_body(
-    headers: &HeaderMap,
-    query: &std::collections::HashMap<String, String>,
-) -> bool {
+fn tokens_in_body(headers: &HeaderMap, query: &std::collections::HashMap<String, String>) -> bool {
     // 显式标记（前端探测到 cookie 走不通后自己要求的），走**两条通道**：
     // 自定义请求头 + URL 参数 —— 有的中转剥自定义请求头，query 剥不掉
     // （登录请求能到服务器，它的 query 就完整）。
@@ -171,7 +177,10 @@ fn tokens_in_body(
 }
 
 /// 判定依据的可读形态（登录日志用）：标记走了哪条通道。
-fn marker_source(headers: &HeaderMap, query: &std::collections::HashMap<String, String>) -> &'static str {
+fn marker_source(
+    headers: &HeaderMap,
+    query: &std::collections::HashMap<String, String>,
+) -> &'static str {
     if headers
         .get(TOKEN_BODY_MODE)
         .and_then(|value| value.to_str().ok())
@@ -300,7 +309,10 @@ pub async fn panel_status(State(state): State<ServerState>) -> Response {
     payload["oauth"] = crate::server::core::panel_oauth::PanelOauthSettings::from_raw(config.raw())
         .public_status_json();
     let mut response = ok_json(payload);
-    response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
@@ -342,11 +354,15 @@ pub async fn panel_setup(
     };
     match access::setup_admin(&username, &hash) {
         Ok(true) => {
+            let client_ip = crate::server::trusted_proxies::resolve_client_ip(addr, &headers);
             logging::log(
                 "[Security]",
-                &format!("✅ 管理员「{username}」注册完成（{}）", client_ip(&headers, addr)),
+                &format!("✅ 管理员「{username}」注册完成（{client_ip}）"),
             );
-            issue_response(access::IssuedSession::new_session(), tokens_in_body(&headers, &query))
+            issue_response(
+                access::IssuedSession::new_session(),
+                tokens_in_body(&headers, &query),
+            )
         }
         Ok(false) => management_error(409, "管理员账号已存在，无需重复注册"),
         Err(reason) => {
@@ -369,12 +385,11 @@ pub async fn panel_login(
     }
     let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
     let username = body_str(&payload, "username");
-    // 锁定键用真实客户端 IP（见 `client_ip`）——不能用 TCP 对端，否则 CF 隧道
-    // 下所有人共用 `127.0.0.1` 一个桶，任何人都能锁死管理员。
-    let source = client_ip(&headers, addr);
-    let ip_text = source.to_string();
-    if access::login_locked(source) {
-        logging::log("[Security]", &format!("❌ 面板登录已锁定（{}）", source));
+    // 锁定键用真实客户端 IP（见 `client_ip`）——不能直接用 TCP 对端。
+    let client_ip = client_ip(&headers, addr);
+    let ip_text = client_ip.to_string();
+    if access::login_locked(client_ip) {
+        logging::log("[Security]", &format!("❌ 面板登录已锁定（{client_ip}）"));
         crate::server::core::notifications::notify_login_failure(
             "账号密码",
             &username,
@@ -396,9 +411,9 @@ pub async fn panel_login(
         .unwrap_or("");
 
     if !access::verify_login(&username, password) {
-        access::record_login_failure(source);
-        logging::log("[Security]", &format!("❌ 面板登录失败（{}）", source));
-        let reason = if access::login_locked(source) {
+        access::record_login_failure(client_ip);
+        logging::log("[Security]", &format!("❌ 面板登录失败（{client_ip}）"));
+        let reason = if access::login_locked(client_ip) {
             "账号或密码不正确（连续失败已触发 5 分钟临时锁定）"
         } else {
             "账号或密码不正确"
@@ -411,7 +426,7 @@ pub async fn panel_login(
         );
         return management_error(401, "账号或密码不正确");
     }
-    access::clear_login_failures(source);
+    access::clear_login_failures(client_ip);
     crate::server::core::notifications::notify_login_success("账号密码", &username, &ip_text);
     // 判定依据跟着日志走：中转环境下「令牌到底走没走响应体」是排查
     // 「登录成功却被弹回登录页」的第一个分叉点 —— 标记头有没有穿过来、
@@ -424,8 +439,7 @@ pub async fn panel_login(
     logging::log(
         "[Security]",
         &format!(
-            "✅ 面板登录成功（{}）令牌进响应体={} 标记={} 探针={} 本次会话指纹={}",
-            addr.ip(),
+            "✅ 面板登录成功（{client_ip}）令牌进响应体={} 标记={} 探针={} 本次会话指纹={}",
             body_mode,
             marker_source(&headers, &query),
             probe_shape(&headers),
@@ -581,13 +595,19 @@ mod client_ip_tests {
     /// 没有任何代理头时退回 TCP 对端（行为与改动前一致，不会把锁定关掉）。
     #[test]
     fn missing_proxy_headers_fall_back_to_peer() {
-        assert_eq!(client_ip(&HeaderMap::new(), sock([127, 0, 0, 1])), ip("127.0.0.1"));
+        assert_eq!(
+            client_ip(&HeaderMap::new(), sock([127, 0, 0, 1])),
+            ip("127.0.0.1")
+        );
     }
 
     /// 解析不出的代理头不能 panic，也不能让锁定失效 —— 退回对端。
     #[test]
     fn unparsable_header_falls_back_to_peer() {
-        let got = client_ip(&headers_with(&[("cf-connecting-ip", "not-an-ip")]), sock([127, 0, 0, 1]));
+        let got = client_ip(
+            &headers_with(&[("cf-connecting-ip", "not-an-ip")]),
+            sock([127, 0, 0, 1]),
+        );
         assert_eq!(got, ip("127.0.0.1"));
     }
 }
@@ -636,7 +656,12 @@ mod tokens_in_body_tests {
 
     /// 会话 cookie 的上行文本：一枚装两段（与 `access::issue_cookie` 同形）。
     fn session_cookie_of(session: &access::IssuedSession) -> String {
-        format!("{}={}.{}", access::ACCESS_COOKIE, session.access_token, session.refresh_token)
+        format!(
+            "{}={}.{}",
+            access::ACCESS_COOKIE,
+            session.access_token,
+            session.refresh_token
+        )
     }
 
     /// 从一条 `Set-Cookie` 里取出会话 cookie 的值（去掉属性段）。
@@ -675,10 +700,8 @@ mod tokens_in_body_tests {
 
         // 同名多条（罐里留着上一轮的残本）：期望值在其中就算对得上，
         // 与 `access::cookie_values` 的全量口径一致
-        let repeated = headers_with(&[(
-            "cookie",
-            format!("{PROBE}=old-a; {PROBE}=fresh-a").as_str(),
-        )]);
+        let repeated =
+            headers_with(&[("cookie", format!("{PROBE}=old-a; {PROBE}=fresh-a").as_str())]);
         assert!(!tokens_in_body(&repeated, &HashMap::new()));
     }
 
@@ -702,10 +725,7 @@ mod tokens_in_body_tests {
 
         // 显式标记**优先于**「探针说通道完好」：前端明确要求走响应体时，
         // 即便探针对得上也把令牌放进去（两侧客户端都认，功能无损）。
-        let headers = headers_with(&[
-            ("x-panel-auth-mode", "body"),
-            ("cookie", pair.as_str()),
-        ]);
+        let headers = headers_with(&[("x-panel-auth-mode", "body"), ("cookie", pair.as_str())]);
         assert!(tokens_in_body(&headers, &HashMap::new()));
         // 参数标记：头被剥了也认
         let headers = headers_with(&[("cookie", pair.as_str())]);
@@ -841,10 +861,7 @@ mod tokens_in_body_tests {
         let rotated = cookie_value_of(&set_cookies[0]).expect("Set-Cookie 里应有新的会话对");
         let marked = format!("{PROBE}=direct-a; {}={rotated}", access::ACCESS_COOKIE);
         let response = panel_refresh(
-            headers_with(&[
-                ("cookie", marked.as_str()),
-                ("x-panel-auth-mode", "body"),
-            ]),
+            headers_with(&[("cookie", marked.as_str()), ("x-panel-auth-mode", "body")]),
             Query(HashMap::new()),
         )
         .await;

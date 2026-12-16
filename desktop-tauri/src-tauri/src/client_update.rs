@@ -4,7 +4,6 @@
 //! 安装包挑选与 SHA-256 核验规则；下载落入受控的 `{config_dir}/updates`，
 //! 安装执行交给既有 `crate::exit::run_installer`。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -13,22 +12,27 @@ use std::sync::{
 use std::time::Duration;
 
 use agent2api_server::server::config::UpdateChannels;
+use agent2api_server::server::core::proxies::{
+    self, is_direct_config, is_rotate_config, is_system_proxy_config, normalize_account_proxy,
+    resolve_account_proxy, ProxyResolution, ResolvedProxy, CLASH_MIXED_UID,
+};
 use agent2api_server::server::core::update::{
     api_base, asset_suffixes, assert_downloadable, compare_versions, installer_kind,
-    installer_suffixes, is_prerelease_version, parse_digest, pick_installer, pick_listed_release,
-    safe_file_name, set_desktop_shell, website, DEFAULT_REPO, MAX_INSTALLER_BYTES, SOURCE_REPO,
+    installer_suffixes, is_prerelease_version, pick_installer, pick_listed_release,
+    safe_file_name, set_desktop_shell, website, DigestStore, DEFAULT_REPO, DIGEST_FETCH_TIMEOUT_MS,
+    MAX_INSTALLER_BYTES, SOURCE_REPO,
 };
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 
 const USER_AGENT: &str = "agent2api-desktop-client";
 const INDEX_TTL_MS: i64 = 60 * 60 * 1000;
-const DIGEST_TTL_MS: i64 = 30 * 60 * 1000;
-const REQUEST_TIMEOUT_MS: u64 = 25_000;
+const REQUEST_TIMEOUT_MS: u64 = 30_000;
 const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 const RELEASE_LIST_PER_PAGE: u32 = 30;
 
@@ -138,12 +142,6 @@ impl DownloadTask {
     }
 }
 
-struct TrustedDigest {
-    sha256: String,
-    size: u64,
-    until: i64,
-}
-
 #[derive(Default)]
 struct State {
     app_index: AppIndex,
@@ -156,7 +154,7 @@ struct State {
     checking: bool,
     task: Option<DownloadTask>,
     cancel_flag: Option<Arc<AtomicBool>>,
-    digests: HashMap<String, TrustedDigest>,
+    digests: DigestStore,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -189,17 +187,109 @@ fn current_channels(current_version: &str) -> UpdateChannels {
     }
 }
 
-fn http_clients() -> Result<Vec<reqwest::Client>, String> {
-    let build = |direct: bool| {
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(8));
-        if direct {
-            builder = builder.no_proxy();
+fn encode_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
         }
-        builder.build().map_err(|e| format!("初始化网络客户端失败：{e}"))
+    }
+    out
+}
+
+fn build_proxy_url(proxy: &ResolvedProxy) -> String {
+    let auth = if proxy.username.is_empty() && proxy.password.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{}:{}@",
+            encode_userinfo(&proxy.username),
+            encode_userinfo(&proxy.password)
+        )
     };
-    Ok(vec![build(false)?, build(true)?])
+    let needs_brackets = proxy.host.contains(':') && !proxy.host.starts_with('[');
+    let host = if needs_brackets {
+        format!("[{}]", proxy.host)
+    } else {
+        proxy.host.clone()
+    };
+    let scheme = if proxy.protocol == "socks5" {
+        "socks5h"
+    } else {
+        proxy.protocol.as_str()
+    };
+    format!("{scheme}://{auth}{host}:{}", proxy.port.unwrap_or(0))
+}
+
+fn build_http_client(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8));
+    if let Some(resolved) = proxy {
+        let uri = build_proxy_url(resolved);
+        let req_proxy = reqwest::Proxy::all(&uri)
+            .map_err(|e| format!("代理地址无效（{}）：{e}", resolved.label))?;
+        builder = builder.proxy(req_proxy);
+    } else if !system_proxy {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败：{e}"))
+}
+
+fn http_clients() -> Result<Vec<reqwest::Client>, String> {
+    if let Some(configured) = crate::remote::client_update_proxy() {
+        if !is_system_proxy_config(Some(&configured)) {
+            if is_direct_config(Some(&configured)) {
+                return Ok(vec![build_http_client(None, false)?]);
+            }
+            let resolution = if configured.get("source").and_then(Value::as_str) == Some("pool") {
+                let proxy_id = configured
+                    .get("proxyId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if proxy_id.is_empty() {
+                    return Err("指定的更新出口配置不完整".to_string());
+                }
+                Some(crate::remote::client_proxies::resolve_launch_proxy(
+                    proxy_id, false,
+                ))
+            } else {
+                resolve_account_proxy(Some(&configured))
+            };
+            return match resolution {
+                Some(ProxyResolution::Resolved(proxy)) if proxy.port.is_some() => {
+                    Ok(vec![build_http_client(Some(&proxy), false)?])
+                }
+                Some(ProxyResolution::Failed(reason)) => {
+                    Err(format!("指定的更新出口不可用（{reason}）"))
+                }
+                _ => Err("指定的更新出口没有可用端口".to_string()),
+            };
+        }
+    }
+
+    let mut clients = vec![build_http_client(None, true)?];
+    if !proxies::has_active_https_proxy() {
+        if let Some(ProxyResolution::Resolved(proxy)) = resolve_account_proxy(Some(&json!({
+            "source": "clash",
+            "listenerUid": CLASH_MIXED_UID,
+        }))) {
+            if proxy.port.is_some() {
+                if let Ok(client) = build_http_client(Some(&proxy), false) {
+                    clients.push(client);
+                }
+            }
+        }
+    }
+    Ok(clients)
 }
 
 async fn website_request(
@@ -357,77 +447,26 @@ async fn resolve_app_index() -> AppIndex {
 }
 
 fn remember_release_digests(payload: &Value, repository: &str) {
-    let Some(tag) = payload.get("tag_name").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(assets) = payload.get("assets").and_then(Value::as_array) else {
-        return;
-    };
-    let now = now_ms();
-    let mut guard = lock();
-    guard.digests.retain(|_, digest| digest.until > now);
-    for asset in assets {
-        let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else {
-            continue;
-        };
-        let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
-        if !website::installer_url(url, repository, tag, name) {
-            continue;
-        }
-        let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
-        if size == 0 || size > MAX_INSTALLER_BYTES {
-            continue;
-        }
-        let Some(hash) = asset
-            .get("digest")
-            .and_then(Value::as_str)
-            .and_then(parse_digest)
-        else {
-            continue;
-        };
-        guard.digests.insert(
-            url.to_string(),
-            TrustedDigest {
-                sha256: hash,
-                size,
-                until: now + DIGEST_TTL_MS,
-            },
-        );
-    }
+    lock().digests.remember_release(payload, repository, now_ms());
 }
 
 fn cached_digest(url: &str) -> Option<(String, u64)> {
-    let now = now_ms();
-    lock()
-        .digests
-        .get(url)
-        .filter(|d| d.until > now)
-        .map(|d| (d.sha256.clone(), d.size))
+    lock().digests.get_for_url(url, now_ms())
 }
 
 async fn resolve_trusted_digest(url: &str) -> Option<(String, u64)> {
-    if !website::download_url(url) {
-        return None;
-    }
+    let target = website::parse_installer_url(url)?;
     if let Some(found) = cached_digest(url) {
         return Some(found);
     }
-    let parsed = url::Url::parse(url).ok()?;
-    let parts: Vec<_> = parsed.path_segments()?.collect();
-    let (repository, tag) = match parts.as_slice() {
-        ["downloads", owner, repo, tag, _name] => (format!("{owner}/{repo}"), *tag),
-        ["agent2api", "installers", owner, repo, tag, _hash, _name] => {
-            (format!("{owner}/{repo}"), *tag)
-        }
-        _ => return None,
-    };
-    if let Ok((status, feed)) = fetch_json(website::CDN_RELEASES_URL, 15_000).await {
+    if let Ok((status, feed)) = fetch_json(website::CDN_RELEASES_URL, DIGEST_FETCH_TIMEOUT_MS).await
+    {
         if status.is_success()
-            && feed.get("repository").and_then(Value::as_str) == Some(repository.as_str())
+            && feed.get("repository").and_then(Value::as_str) == Some(target.repository.as_str())
         {
             if let Some(list) = feed.get("releases").and_then(Value::as_array) {
                 for release in list {
-                    remember_release_digests(release, &repository);
+                    remember_release_digests(release, &target.repository);
                 }
                 if let Some(found) = cached_digest(url) {
                     return Some(found);
@@ -435,12 +474,12 @@ async fn resolve_trusted_digest(url: &str) -> Option<(String, u64)> {
             }
         }
     }
-    let endpoint = format!("{}/repos/{repository}/releases/tags/{tag}", api_base());
-    let (status, payload) = fetch_json(&endpoint, 15_000).await.ok()?;
+    let endpoint = website::release_tag_api_url(&target.repository, &target.tag);
+    let (status, payload) = fetch_json(&endpoint, DIGEST_FETCH_TIMEOUT_MS).await.ok()?;
     if !status.is_success() {
         return None;
     }
-    remember_release_digests(&payload, &repository);
+    remember_release_digests(&payload, &target.repository);
     cached_digest(url)
 }
 
@@ -807,6 +846,148 @@ async fn download_verified(
     Ok(received)
 }
 
+/* ─── 定时自动检查循环（远端模式独立运行，不依赖本地 SQLite）─── */
+
+fn schedule_notify() -> &'static Arc<Notify> {
+    static NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+    NOTIFY.get_or_init(|| Arc::new(Notify::new()))
+}
+
+fn check_done_notify() -> &'static Notify {
+    static DONE: OnceLock<Notify> = OnceLock::new();
+    DONE.get_or_init(Notify::new)
+}
+
+struct CheckingGuard;
+
+impl Drop for CheckingGuard {
+    fn drop(&mut self) {
+        let mut guard = lock();
+        if guard.checking {
+            guard.checking = false;
+            drop(guard);
+            check_done_notify().notify_waiters();
+        }
+    }
+}
+
+pub fn wake_scheduler() {
+    schedule_notify().notify_one();
+}
+
+async fn run_check_inner(app: &AppHandle) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
+    let channels = current_channels(&current);
+    let already_checking = {
+        let mut guard = lock();
+        if guard.checking {
+            true
+        } else {
+            guard.checking = true;
+            guard.last_attempt_at = now_ms();
+            false
+        }
+    };
+    if already_checking {
+        let notified = check_done_notify().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if lock().checking {
+            let _ = tokio::time::timeout(Duration::from_secs(60), notified).await;
+        }
+        let last_error = lock().last_error.clone();
+        let snap = build_snapshot(&current);
+        if snap["checked"] != true {
+            if let Some(err) = last_error {
+                return Err(err);
+            }
+        }
+        return Ok(snap);
+    }
+    let _checking_guard = CheckingGuard;
+    let index = resolve_app_index().await;
+    let required = index.required(&current);
+    let outcome = fetch_release(&index.repo, channels, required.as_ref()).await;
+    let err_out = {
+        let mut guard = lock();
+        guard.checking = false;
+        match outcome {
+            Ok(release) => {
+                guard.latest = release;
+                guard.latest_channels = Some(channels);
+                guard.checked_at = now_ms();
+                guard.last_error = None;
+                None
+            }
+            Err(err) => {
+                guard.last_error = Some(err.clone());
+                Some(err)
+            }
+        }
+    };
+    check_done_notify().notify_waiters();
+    let snap = build_snapshot(&current);
+    let _ = app.emit("client-update-status", &snap);
+    if let Some(err) = err_out {
+        return Err(err);
+    }
+    Ok(snap)
+}
+
+/// 远端模式下的桌面客户端定时自动检查循环（遵循「更新设置 → 检查计划」配置）。
+pub fn spawn_background_loop(app: AppHandle) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    let notify = schedule_notify().clone();
+    crate::desktop_runtime().spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        loop {
+            let schedule = crate::remote::client_update_schedule();
+            if !schedule.enabled {
+                notify.notified().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            let interval_ms = (schedule.interval as i64).saturating_mul(60_000);
+            let wait_ms = {
+                let current = app.package_info().version.to_string();
+                let channels = current_channels(&current);
+                let guard = lock();
+                let channel_dirty = guard.latest_channels != Some(channels);
+                let last = guard.last_attempt_at;
+                if last <= 0 || channel_dirty {
+                    0
+                } else {
+                    let elapsed = now_ms().saturating_sub(last);
+                    interval_ms.saturating_sub(elapsed).max(0)
+                }
+            };
+            if wait_ms == 0 {
+                let _ = run_check_inner(&app).await;
+                let sleep_secs = crate::remote::client_update_schedule()
+                    .interval
+                    .saturating_mul(60)
+                    .max(60);
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
+                    _ = notify.notified() => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(wait_ms as u64)) => {}
+                    _ = notify.notified() => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /* ─── Tauri Commands ─────────────────────────── */
 
 #[tauri::command]
@@ -817,36 +998,7 @@ pub async fn client_update_status(app: AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn client_update_check(app: AppHandle) -> Result<Value, String> {
-    let current = app.package_info().version.to_string();
-    let channels = current_channels(&current);
-    {
-        let mut guard = lock();
-        if guard.checking {
-            return Ok(build_snapshot(&current));
-        }
-        guard.checking = true;
-        guard.last_attempt_at = now_ms();
-    }
-    let index = resolve_app_index().await;
-    let required = index.required(&current);
-    let outcome = fetch_release(&index.repo, channels, required.as_ref()).await;
-    {
-        let mut guard = lock();
-        guard.checking = false;
-        match outcome {
-            Ok(release) => {
-                guard.latest = release;
-                guard.latest_channels = Some(channels);
-                guard.checked_at = now_ms();
-                guard.last_error = None;
-            }
-            Err(err) => {
-                guard.last_error = Some(err.clone());
-                return Err(err);
-            }
-        }
-    }
-    Ok(build_snapshot(&current))
+    run_check_inner(&app).await
 }
 
 #[tauri::command]
@@ -871,12 +1023,91 @@ pub async fn client_update_set_channels(
         stable: saved.stable,
         beta: saved.beta,
     };
-    let mut guard = lock();
-    if guard.latest_channels != Some(channels) {
-        guard.latest = None;
-        guard.latest_channels = None;
+    {
+        let mut guard = lock();
+        if guard.latest_channels != Some(channels) {
+            guard.latest = None;
+            guard.latest_channels = None;
+        }
     }
-    Ok(json!(channels))
+    wake_scheduler();
+    Ok(json!({
+        "stable": channels.stable,
+        "beta": channels.beta,
+        "saved": true,
+    }))
+}
+
+#[tauri::command]
+pub async fn client_update_get_schedule() -> Result<Value, String> {
+    let schedule = crate::remote::client_update_schedule();
+    Ok(json!({
+        "enabled": schedule.enabled,
+        "interval": schedule.interval,
+    }))
+}
+
+#[tauri::command]
+pub async fn client_update_set_schedule(
+    enabled: Option<bool>,
+    interval: Option<u64>,
+) -> Result<Value, String> {
+    if let Some(value) = interval {
+        if !(crate::remote::CLIENT_UPDATE_MIN_INTERVAL..=crate::remote::CLIENT_UPDATE_MAX_INTERVAL)
+            .contains(&value)
+        {
+            return Err(format!(
+                "检查间隔必须是 {} ~ {} 分钟",
+                crate::remote::CLIENT_UPDATE_MIN_INTERVAL,
+                crate::remote::CLIENT_UPDATE_MAX_INTERVAL
+            ));
+        }
+    }
+    let saved = crate::remote::set_client_update_schedule(enabled, interval)?;
+    wake_scheduler();
+    Ok(json!({
+        "enabled": saved.enabled,
+        "interval": saved.interval,
+        "saved": true,
+    }))
+}
+
+#[tauri::command]
+pub async fn client_update_get_proxy() -> Result<Value, String> {
+    let current = crate::remote::client_update_proxy();
+    let described = tokio::task::spawn_blocking(move || {
+        crate::remote::client_proxies::describe_client_update_proxy(current.as_ref())
+    })
+    .await
+    .map_err(|e| format!("读取更新代理设置失败：{e}"))?;
+    Ok(json!({ "proxy": described }))
+}
+
+#[tauri::command]
+pub async fn client_update_set_proxy(proxy: Option<Value>) -> Result<Value, String> {
+    let raw = proxy.unwrap_or(Value::Null);
+    let normalized = normalize_account_proxy(&raw).map_err(|error| error.message)?;
+    if let Some(ref value) = normalized {
+        if is_rotate_config(value) {
+            return Err("更新出网线路不支持「轮询」档".to_string());
+        }
+    }
+    let changed = crate::remote::client_update_proxy() != normalized;
+    let saved = crate::remote::set_client_update_proxy(normalized)?;
+    if changed {
+        let mut guard = lock();
+        guard.index_checked_at = 0;
+        guard.last_error = None;
+    }
+    let described = tokio::task::spawn_blocking(move || {
+        crate::remote::client_proxies::describe_client_update_proxy(saved.as_ref())
+    })
+    .await
+    .map_err(|e| format!("读取更新代理设置失败：{e}"))?;
+    Ok(json!({
+        "proxy": described,
+        "saved": true,
+    }))
 }
 
 #[tauri::command]
@@ -958,4 +1189,35 @@ pub async fn client_run_installer(
     force: Option<bool>,
 ) -> Result<Value, String> {
     crate::exit::run_installer_with_options(app, path, restart, force.unwrap_or(false)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remember_release_digests_matches_cdn_and_website_urls() {
+        let repository = "Agent2Builder/agent2api-releases";
+        let tag = "v3.6.99-client-test";
+        let name = "Agent2API_3.6.99-client-test_x64-setup.exe";
+        let hash = "284303e9fb5679f5da090ab22972e043d25f3d9ff4a31d8a6de524002424f1f3";
+        let cdn_url = format!(
+            "https://cdn.agent2api.dev/agent2api/installers/{repository}/{tag}/{hash}/{name}"
+        );
+        let site_url = format!("https://agent2api.dev/downloads/{repository}/{tag}/{name}");
+
+        let payload = json!({
+            "tag_name": tag,
+            "assets": [{
+                "name": name,
+                "browser_download_url": site_url,
+                "size": 25_205_898_u64,
+                "digest": format!("sha256:{hash}"),
+            }],
+        });
+
+        remember_release_digests(&payload, repository);
+        assert_eq!(cached_digest(&cdn_url), Some((hash.to_string(), 25_205_898)));
+        assert_eq!(cached_digest(&site_url), Some((hash.to_string(), 25_205_898)));
+    }
 }

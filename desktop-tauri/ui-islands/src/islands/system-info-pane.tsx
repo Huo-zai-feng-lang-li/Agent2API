@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Badge, Button, Switch , Card, CardHeader, CardContent } from '@ui'
 import {
@@ -315,7 +316,7 @@ function toPlainText(info: SystemInfo): string {
     [t('/v1 拒绝无 Key 请求'), onOff(security.v1FailClosed)],
     [t('未注册闸门'), onOff(security.panelGate)],
     [t('允许无 Key 裸跑'), onOff(security.allowNoKey)],
-    [t('更新出网线路'), security.updateProxy ? t('已指定出口') : t('直连')],
+    [t('更新出网线路'), security.updateProxy ? t('已指定出口') : t('系统代理')],
   ])
   section(t('开关'), [
     [t('调试模式'), onOff(features.debugMode)],
@@ -515,7 +516,7 @@ function SystemInfoPanel() {
         [t('/v1 拒绝无 Key 请求'), onOff(security.v1FailClosed)],
         [t('未注册闸门'), onOff(security.panelGate)],
         [t('允许无 Key 裸跑'), onOff(security.allowNoKey)],
-        [t('更新出网线路'), security.updateProxy ? t('已指定出口') : t('直连')],
+        [t('更新出网线路'), security.updateProxy ? t('已指定出口') : t('系统代理')],
       ],
     },
     {
@@ -651,7 +652,11 @@ function mountPanel(): void {
   if (!pane) return
   pane.replaceChildren()
   paneRoot = createRoot(pane)
-  paneRoot.render(<SystemInfoPanel />)
+  paneRoot.render(
+    <IslandErrorBoundary mode='inline' scope='SystemInfoPanel'>
+      <SystemInfoPanel />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('settings', PANE_SELECTOR, mountPanel)

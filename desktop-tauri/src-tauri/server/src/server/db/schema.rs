@@ -224,6 +224,8 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     // 账号预热配置与排期冷却状态（core::account_warmup），不随普通网关配置保存被清空。
     "accountWarmup",
     "accountWarmupState",
+    // Codex 重置卡未决兑换记录（防网络超时重试重复扣卡，core::providers::codex_subscription::reset_credits）。
+    "codexResetCreditPending",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。
@@ -415,7 +417,18 @@ pub fn is_reserved(key: &str) -> bool {
 /// `requests` 增加 `downstream_request_id` 与 `upstream_request_id` 两列：前者来自
 /// 客户端请求头（x-request-id / cf-ray），后者来自上游响应头；都保留来源头名，
 /// 空串表示旧行或没采到。请求日志的「请求 ID」列与详情用它们对账上游。
-pub const SCHEMA_VERSION: i64 = 47;
+/// ── 版本 48：定时任务插件表补充人机验证权限声明（上游 v47 顺延）──
+/// ── 版本 49：报表 24 小时趋势覆盖索引补齐测速列（上游 v48 顺延）──
+/// 重建 `idx_requests_summary` 覆盖 `is_stream` / `decode_tokens` / `decode_ms` /
+/// `decode_status` / `duration_ms` / `first_response_ms`，保持纯索引扫描。
+/// ── 版本 50：请求日志与报表清理分离标记列（上游 v49 顺延）──
+/// `requests` 增加 `log_cleared` 与 `stats_cleared` 两列（默认 0）：支持在清理
+/// 请求日志时独立保留报表模块的完整数据，或独立重置报表而保留请求明细。
+/// ── 版本 51：请求日志记录直连客户端 IP（上游 v50 顺延）──
+/// ── 版本 52：报表覆盖索引补齐与按天客户端 IP 汇总列（上游 v51 顺延）──
+/// `request_daily` 增加 `client_ip_stats` 列（默认 `'[]'`），将客户端 IP 统计收进
+/// 按天聚合表；同时重建 `idx_requests_summary` 纳入 `stats_cleared` 与 `cost_usd`。
+pub const SCHEMA_VERSION: i64 = 52;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1172,7 +1185,13 @@ fn apply_version(
         44 => v43_upgrade_logs_and_indexes(conn),
         45 => v44_upgrade_request_speed_status(conn),
         46 => v45_upgrade_local_direct_device_cols(conn),
-        47 => v46_upgrade_request_ids(conn),        _ => Ok(()),
+        47 => v46_upgrade_request_ids(conn),
+        48 => v48_upgrade_task_plugins_captcha(conn),
+        49 => v49_upgrade_summary_speed_index(conn),
+        50 => v49_upgrade_request_clear_flags(conn),
+        51 => v50_upgrade_request_client_ip(conn),
+        52 => v51_upgrade_report_perf(conn),
+        _ => Ok(()),
     }
 }
 
@@ -1191,6 +1210,69 @@ fn v40_upgrade_request_speed(conn: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     conn.execute_batch(include_str!("schema_request_speed.sql"))
+}
+
+/// 版本 52：为 `request_daily` 补齐 `client_ip_stats` 列并升级 `idx_requests_summary` 覆盖索引。
+fn v51_upgrade_report_perf(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('request_daily') WHERE name = 'client_ip_stats'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(
+            "ALTER TABLE request_daily ADD COLUMN client_ip_stats TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
+    conn.execute_batch(include_str!("schema_v51_report_perf.sql"))
+}
+
+/// 版本 51：为 `requests` 补齐 `client_ip` 列，记录直连客户端 IP（用于日志与报表排查）。
+fn v50_upgrade_request_client_ip(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'client_ip'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch("ALTER TABLE requests ADD COLUMN client_ip TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
+
+/// 版本 50：为 `requests` 增加 `log_cleared` 与 `stats_cleared` 列，支持请求日志与报表独立清理。
+fn v49_upgrade_request_clear_flags(conn: &Connection) -> rusqlite::Result<()> {
+    let has_log_cleared: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'log_cleared'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_log_cleared == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN log_cleared INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    let has_stats_cleared: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'stats_cleared'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_stats_cleared == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN stats_cleared INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 49：重建 `idx_requests_summary` 覆盖测速列，供近 24 小时趋势纯索引扫描。
+fn v49_upgrade_summary_speed_index(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(include_str!("schema_summary_speed_index.sql"))
+}
+
+/// 版本 48：为 `task_plugins` 补充人机验证权限声明与用户开关列。
+fn v48_upgrade_task_plugins_captcha(conn: &Connection) -> rusqlite::Result<()> {
+    v47_upgrade_task_plugins_captcha(conn)
 }
 /// 版本 46：为 `requests` 补齐上下游 request id 两列（请求日志的请求 ID 列与详情）。
 fn v46_upgrade_request_ids(conn: &Connection) -> rusqlite::Result<()> {
@@ -1218,6 +1300,31 @@ fn v46_upgrade_request_ids(conn: &Connection) -> rusqlite::Result<()> {
     if has_upstream == 0 {
         conn.execute_batch(
             "ALTER TABLE requests ADD COLUMN upstream_request_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 47：为 `task_plugins` 补充人机验证权限声明与用户开关列。
+fn v47_upgrade_task_plugins_captcha(conn: &Connection) -> rusqlite::Result<()> {
+    let has_declares: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('task_plugins') WHERE name = 'declares_captcha'",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_allowed: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('task_plugins') WHERE name = 'captcha_allowed'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_declares == 0 {
+        conn.execute_batch(
+            "ALTER TABLE task_plugins ADD COLUMN declares_captcha INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if has_allowed == 0 {
+        conn.execute_batch(
+            "ALTER TABLE task_plugins ADD COLUMN captcha_allowed INTEGER NOT NULL DEFAULT 1;",
         )?;
     }
     Ok(())
@@ -1311,16 +1418,15 @@ fn v43_upgrade_logs_and_indexes(conn: &Connection) -> rusqlite::Result<()> {
                 let raw_data: Option<serde_json::Value> = raw_data_str
                     .as_deref()
                     .and_then(|s| serde_json::from_str(s).ok());
-                let prepared = crate::server::logs_store::prepare_entry(
-                    crate::server::logs_store::LogEntry {
+                let prepared =
+                    crate::server::logs_store::prepare_entry(crate::server::logs_store::LogEntry {
                         id: id.max(0) as u64,
                         ts,
                         level: raw_level.clone(),
                         category: raw_category.clone(),
                         message: raw_message.clone(),
                         data: raw_data.clone(),
-                    },
-                );
+                    });
                 let routine = prepared.is_routine();
                 if routine
                     || prepared.level != raw_level
@@ -1351,12 +1457,7 @@ fn v43_upgrade_logs_and_indexes(conn: &Connection) -> rusqlite::Result<()> {
             )?;
             for (level, category, message, data_json, routine, id) in updates {
                 update.execute(rusqlite::params![
-                    level,
-                    category,
-                    message,
-                    data_json,
-                    routine,
-                    id
+                    level, category, message, data_json, routine, id
                 ])?;
             }
         }
@@ -1399,7 +1500,11 @@ fn reset_model_refresh_cooldown(conn: &Connection) -> rusqlite::Result<()> {
     use serde_json::{json, Map, Value};
 
     let text: Option<String> = conn
-        .query_row("SELECT value FROM kv WHERE key = 'backgroundTaskState'", [], |row| row.get(0))
+        .query_row(
+            "SELECT value FROM kv WHERE key = 'backgroundTaskState'",
+            [],
+            |row| row.get(0),
+        )
         .optional()?;
     let Some(text) = text else { return Ok(()) };
     let Ok(mut states) = serde_json::from_str::<Map<String, Value>>(&text) else {
@@ -1408,7 +1513,10 @@ fn reset_model_refresh_cooldown(conn: &Connection) -> rusqlite::Result<()> {
     // 任务级键就是任务 id 本身（`scheduled_tasks::state_key`：模型刷新不是更新
     // 检查那种带仓库前缀的特例）。逐家的 `modelRefresh:<provider>` 键不动 ——
     // 它们的冷却记的是各家自己的失败，与这条误判无关。
-    let Some(state) = states.get_mut("modelRefresh").and_then(Value::as_object_mut) else {
+    let Some(state) = states
+        .get_mut("modelRefresh")
+        .and_then(Value::as_object_mut)
+    else {
         return Ok(());
     };
     let had_cooldown = state.get("retryAt").and_then(Value::as_i64).unwrap_or(0) > 0

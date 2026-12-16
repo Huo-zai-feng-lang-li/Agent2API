@@ -118,6 +118,28 @@ pub fn device_identity() -> DeviceIdentity {
     created
 }
 
+/// 修改当前电脑的持久化设备别名（保留稳定的 `device_id`，立即写入本地文件并刷新内存缓存）。
+pub fn update_device_name(raw_name: &str) -> Result<DeviceIdentity, String> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        return Err("设备名称不能为空".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("设备名称不能包含控制字符".to_string());
+    }
+    let next_name: String = trimmed.chars().take(48).collect();
+    let mut current = device_identity();
+    current.device_name = next_name;
+    let text = serde_json::to_string_pretty(&current)
+        .map_err(|err| format!("序列化设备信息失败：{err}"))?;
+    write_atomic(&device_path(), text.as_bytes())
+        .map_err(|err| format!("保存设备名称失败：{err}"))?;
+    if let Ok(mut guard) = device_cache().lock() {
+        *guard = Some(current.clone());
+    }
+    Ok(current)
+}
+
 pub fn load_settings() -> settings::LocalDirectSettings {
     let path = settings_path();
     let parsed = fs::read(&path)
@@ -270,6 +292,7 @@ pub fn build_installed_cards(
                 "detectedRoots": resolved.primary,
                 "customPaths": acfg.custom_paths,
                 "allowedRoots": pack.allowed_roots,
+                "requires": pack.requires,
                 "requests": row_stats.requests,
                 "totalTokens": row_stats.total_tokens,
                 "lastTs": row_stats.last_ts,
@@ -330,6 +353,13 @@ pub async fn handle(
     };
     match (method, route) {
         ("GET", "/api/client-collectors") => list(connection).await,
+        ("GET", "/api/client-collectors/device") => {
+            let device = device_identity();
+            Ok(json!({
+                "deviceId": device.device_id,
+                "deviceName": device.device_name,
+            }))
+        }
         ("POST", "/api/client-collectors/install-store") => {
             let id = body
                 .and_then(|v| v.get("id"))
@@ -373,6 +403,9 @@ pub async fn handle(
         ("GET", "/api/agents/client-local-direct") => sync::status_json(connection).await,
         ("PUT", "/api/agents/client-local-direct") => {
             sync::update_settings(connection, body.unwrap_or(&Value::Null)).await
+        }
+        ("PUT", "/api/agents/client-local-direct/device-name") => {
+            rename_device(connection, body.unwrap_or(&Value::Null)).await
         }
         ("POST", "/api/agents/client-local-direct/sync") => {
             let force_rescan = body
@@ -478,6 +511,59 @@ async fn uninstall(pack_id: &str) -> Result<Value, String> {
         .await
         .map_err(|err| format!("卸载本机采集插件失败：{err}"))??;
     Ok(json!({ "success": true, "removed": removed }))
+}
+
+async fn rename_device(connection: Option<&str>, payload: &Value) -> Result<Value, String> {
+    let (_, conn, cred) = store::current(connection)?;
+    let raw_name = payload
+        .get("deviceName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let updated = tokio::task::spawn_blocking(move || update_device_name(&raw_name))
+        .await
+        .map_err(|err| format!("保存设备名称任务中断：{err}"))??;
+
+    let mut remote_synced = false;
+    let mut remote_updated: u64 = 0;
+    if cred.is_some() {
+        let req_body = json!({
+            "deviceId": updated.device_id,
+            "deviceName": updated.device_name,
+        });
+        match transport::request(
+            &conn,
+            "PUT",
+            "/api/agents/local-direct/device-name",
+            Some(&req_body),
+            None,
+            false,
+        )
+        .await
+        {
+            Ok(resp) => {
+                remote_synced = true;
+                remote_updated = resp.get("updated").and_then(Value::as_u64).unwrap_or(0);
+            }
+            Err(err) if is_server_unsupported_error(&err) => {
+                // 旧版远端服务器尚未支持历史改名接口：本机别名已生效，后续上报会使用新名称。
+                remote_synced = false;
+            }
+            Err(_) => {
+                remote_synced = false;
+            }
+        }
+    }
+
+    let status = sync::status_json(connection).await?;
+    Ok(json!({
+        "success": true,
+        "deviceId": updated.device_id,
+        "deviceName": updated.device_name,
+        "remoteSynced": remote_synced,
+        "remoteUpdated": remote_updated,
+        "status": status,
+    }))
 }
 
 async fn install_local_zip(
@@ -612,7 +698,27 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
         .unwrap_or("")
         .trim();
 
-    let (bytes, expected_id, expected_version, expected_sha256, install_source, repository, source_label) =
+    let non_empty = |value: Option<&Value>| -> Option<String> {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let (
+        bytes,
+        expected_id,
+        expected_version,
+        expected_sha256,
+        install_source,
+        repository,
+        source_label,
+        release_notes,
+        release_page,
+        published_at,
+        prerelease,
+    ) =
         match source_kind {
             "community_wasm" | "custom_source" => {
                 let id = payload
@@ -677,7 +783,8 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                         url,
                         manifest::MAX_COLLECTOR_ZIP_BYTES,
                     )
-                    .await?
+                    .await
+                    .map_err(|err| err.message)?
                 } else {
                     third_party::net::fetch_public_bytes(
                         url,
@@ -696,6 +803,10 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                     source,
                     repo,
                     label,
+                    non_empty(entry.get("notes")),
+                    non_empty(entry.get("page")),
+                    non_empty(entry.get("publishedAt")),
+                    entry.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
                 )
             }
             "github_repo" => {
@@ -729,6 +840,10 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                     source,
                     Some(repo.clone()),
                     format!("GitHub 仓库 · {repo}"),
+                    non_empty(inspected.get("notes")),
+                    non_empty(inspected.get("page")),
+                    non_empty(inspected.get("publishedAt")),
+                    inspected.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
                 )
             }
             _ => return Err("不支持的第三方插件来源类型".to_string()),
@@ -807,6 +922,10 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
         "permissionsExpanded": permissions_expanded,
         "repository": repository,
         "homepage": prepared.homepage().map(str::to_string).or_else(|| repository.as_ref().map(|r| format!("https://github.com/{r}"))),
+        "releaseNotes": release_notes,
+        "releasePage": release_page,
+        "publishedAt": published_at,
+        "prerelease": prerelease,
     });
 
     let token = random_hex(16);

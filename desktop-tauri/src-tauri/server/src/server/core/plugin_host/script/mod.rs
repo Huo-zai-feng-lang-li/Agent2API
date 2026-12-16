@@ -1,6 +1,7 @@
-//! 可独立安装的 OpenCode v1 / Magpie 提供商脚本，共用按需下载的 Bun 宿主。
+//! 可独立安装的 OpenCode（v1 / v2）/ Pi / Magpie 提供商脚本，共用按需下载的 Bun 宿主。
 
 mod bun;
+mod bun_config;
 mod catalog;
 mod distribution;
 mod dependencies;
@@ -18,6 +19,7 @@ mod protocol;
 pub(super) mod runtime;
 mod source;
 mod settings;
+pub use bun::{configure_runtime, snapshot as runtime_snapshot, test_candidate as test_runtime};
 pub use settings::configure;
 pub(super) mod storage;
 mod trace;
@@ -44,6 +46,9 @@ pub(crate) use model_catalog::refresh_if_active as refresh_model_catalog_if_acti
 pub fn refresh_catalog() -> serde_json::Value {
     catalog::wake(true);
     catalog::status()
+}
+pub(crate) fn refresh_catalog_on_page_open() {
+    catalog::wake_for_page_open();
 }
 pub(super) use trace::{
     find as capture_for_trace, note_upstream_request_id as note_upstream_request_id_for_trace,
@@ -81,6 +86,9 @@ fn script_files() -> &'static [(&'static str, &'static str)] {
         ("loader.mjs", include_str!("host/loader.mjs")),
         ("environment.mjs", include_str!("host/environment.mjs")),
         ("entries.mjs", include_str!("host/entries.mjs")),
+        ("opencode-v2.mjs", include_str!("host/opencode-v2.mjs")),
+        ("pi-protocol.mjs", include_str!("host/pi-protocol.mjs")),
+        ("pi-adapter.mjs", include_str!("host/pi-adapter.mjs")),
         ("identity.mjs", include_str!("host/identity.mjs")),
         ("catalog.mjs", include_str!("host/catalog.mjs")),
         ("model-records.mjs", include_str!("host/model-records.mjs")),
@@ -95,7 +103,8 @@ fn script_files() -> &'static [(&'static str, &'static str)] {
         ("login-prompts.mjs", include_str!("host/login-prompts.mjs")),
         ("login-network.mjs", include_str!("host/login-network.mjs")),
         ("models.mjs", include_str!("host/models.mjs")),
-        ("provider.mjs", include_str!("host/provider.mjs")),
+        ("images.mjs", include_str!("host/images.mjs")),
+    ("provider.mjs", include_str!("host/provider.mjs")),
         ("gemini.mjs", include_str!("host/gemini.mjs")),
         ("request.mjs", include_str!("host/request.mjs")),
         ("errors.mjs", include_str!("host/errors.mjs")),

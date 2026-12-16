@@ -119,6 +119,7 @@ export type CustomProviderRecord = {
   headers?: Record<string, string>
   extraBody?: Record<string, unknown>
   extraBodyMode?: 'default' | 'override' | string
+  imagesEditStyle?: 'multipart' | 'json' | string
   models?: Array<{ id?: unknown }>
   /**
    * 余额查询方案（预置卡写入的记录字段，见 `custom_providers::BALANCE_SCHEMES`）：
@@ -130,6 +131,7 @@ export type CustomProviderRecord = {
     urlSuffix?: string
     headers?: Record<string, string>
     anthropicToolType?: string
+    imagesEditStyle?: 'multipart' | 'json' | string
   }
 }
 
@@ -501,7 +503,7 @@ export async function saveAccountProxySelection(result: LoginResult, proxy: unkn
   let warning = t('旧网关未确认代理同次保存，已使用兼容接口保存；请在账号设置中确认代理选择。')
   try {
     if (typeof id !== 'string' || !id) throw new Error('Missing account ID')
-    await accountRequest('PATCH', `/api/accounts/${encodeURIComponent(id)}`, { proxy: proxy ?? { source: 'direct' } })
+    await accountRequest('PATCH', `/api/accounts/${encodeURIComponent(id)}`, { proxy: proxy ?? null })
   } catch {
     warning = t('账号已添加，但代理选择未确认保存；请在账号设置中重新检查。')
   }

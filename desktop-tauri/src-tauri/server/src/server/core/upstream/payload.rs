@@ -146,9 +146,8 @@ pub(super) struct ProviderContext<'a> {
     /// [`super::ForwardRequest::ignore_model_gate`]）。候选链改从 `key_scope`
     /// 白名单取 —— 它是唯一的候选来源，两处读的是同一份事实。
     pub ignore_model_gate: bool,
-    /// 单次请求的出网代理临时覆盖（模型测试专用；`None` = 跟随账号配置，
-    /// `Some(None)` = 强制直连，`Some(Some(proxy))` = 强制走指定节点）。
-    pub proxy_override: Option<&'a Option<crate::server::core::proxies::ResolvedProxy>>,
+    /// 单次请求的出网代理临时覆盖（模型测试专用；`None` = 跟随账号配置）。
+    pub proxy_override: Option<&'a super::ProxyOverride>,
 }
 
 /// 某一家 provider 实际要发送的请求体（**每次转发前**决定，不做跨家复用），
@@ -229,23 +228,26 @@ pub(super) async fn send_body<'a>(
         .unwrap_or("")
         .trim()
         .to_string();
-    let direct = ctx
-        .direct_model
-        .as_deref()
-        .or_else(|| account.and_then(crate::server::core::routing_groups::candidate_model));
+    let candidate = account.and_then(crate::server::core::routing_groups::candidate_model);
+    let direct = ctx.direct_model.as_deref().or(candidate);
     let wire = (!requested.is_empty()).then(|| {
-        direct
-            .map(|model| crate::server::core::providers::catalog::WireTarget {
+        if let Some(model) = ctx.direct_model.as_deref() {
+            crate::server::core::providers::catalog::WireTarget {
                 model: model.to_string(),
                 reasoning: None,
-            })
-            .unwrap_or_else(|| {
-                crate::server::core::providers::catalog::wire_target_for_provider(
-                    &requested,
-                    provider_id,
-                    account,
-                )
-            })
+            }
+        } else if let Some(model) = candidate {
+            crate::server::core::providers::catalog::direct_wire_target_for_provider(
+                model,
+                provider_id,
+            )
+        } else {
+            crate::server::core::providers::catalog::wire_target_for_provider(
+                &requested,
+                provider_id,
+                account,
+            )
+        }
     });
     let prompt_upstream_model = if let Some(model) = direct {
         model.to_string()
@@ -309,7 +311,7 @@ pub(super) async fn send_body<'a>(
         }
         None => role_base,
     };
-    // ── ② 关键词替换层（核心规则见 `core::sanitize`）─────────────────────
+    // ── ② 关键词替换层（全局词表 + 插件专属规则，核心规则见 `core::sanitize`）──
     let body = if ctx.sanitize.applies_to(provider_id) {
         match crate::server::core::sanitize::sanitize_body(after_prompt.as_ref(), &ctx.sanitize.rules) {
             Some((scrubbed, hits)) => {
@@ -322,6 +324,19 @@ pub(super) async fn send_body<'a>(
         }
     } else {
         after_prompt
+    };
+    let body = if let Some(plugin_rules) = ctx.sanitize.plugin_rules_for(provider_id) {
+        match crate::server::core::sanitize::sanitize_body(body.as_ref(), &plugin_rules) {
+            Some((scrubbed, hits)) => {
+                if !hits.is_empty() {
+                    ctx.telemetry.note_sensitive_hits(&hits);
+                }
+                Cow::Owned(scrubbed)
+            }
+            None => body,
+        }
+    } else {
+        body
     };
     // ── ②.5 隐私脱敏层（核心规则见 `core::privacy`）─────────────────────
     let body = if ctx.privacy.applies_to(provider_id) {

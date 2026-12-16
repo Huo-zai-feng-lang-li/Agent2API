@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   CardHeader,
+  Checkbox,
   Popover,
   PopoverContent,
   PopoverHeader,
@@ -25,10 +26,13 @@ import {
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { KeyModal } from './keys/keys-modal'
+import { KeyBatchModal } from './keys/keys-batch-modal'
+import { CcSwitchModal } from './keys/keys-cc-switch-modal'
 import { ConcurrencyCell, UsageCell } from './keys/keys-usage-limit'
 import {
   CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
   InfoIcon,
@@ -39,7 +43,9 @@ import {
   errorMessage,
   escapeHtml,
   formatKeyTimeShort,
+  isKeyExpired,
   isKeyRestricted,
+  normalizeListMode,
   providerLabel,
   shared,
   toast,
@@ -60,9 +66,9 @@ import {
 const COLUMNS: readonly ColumnDecl[] = [
   { key: 'name', label: t('名称与范围') },
   { key: 'key', label: 'Key' },
-  { key: 'concurrency', label: t('并发上限') },
-  { key: 'usage', label: t('用量限制') },
-  { key: 'time', label: t('创建时间') },
+  { key: 'concurrency', label: t('并发上限'), align: 'center', legacyAlign: 'left' },
+  { key: 'usage', label: t('用量限制'), align: 'center', legacyAlign: 'left' },
+  { key: 'time', label: t('创建时间'), align: 'center', legacyAlign: 'left' },
   { key: 'state', label: t('启用'), align: 'center' },
   { key: 'act', label: t('操作'), align: 'right' },
 ]
@@ -155,23 +161,40 @@ function scopeText(
   if (!providers.length && !pickedAccounts.length && !pickedGroups.length && !models.length) {
     return t('全部提供商与模型')
   }
+  const pDeny = normalizeListMode(k.providerListMode) === 'deny'
+  const aDeny = normalizeListMode(k.accountListMode) === 'deny'
+  const gDeny = normalizeListMode(k.routingGroupListMode) === 'deny'
+  const mDeny = normalizeListMode(k.modelListMode) === 'deny'
   const parts: string[] = []
   if (pickedGroups.length) {
-    parts.push(
-      pickedGroups.length === 1
-        ? t('路由组：{name}', { name: groupDisplayLabel(pickedGroups[0], groups) })
-        : t('{n} 个路由组', { n: pickedGroups.length }),
-    )
+    if (gDeny) {
+      parts.push(t('排除 {n} 个路由组', { n: pickedGroups.length }))
+    } else {
+      parts.push(
+        pickedGroups.length === 1
+          ? t('路由组：{name}', { name: groupDisplayLabel(pickedGroups[0], groups) })
+          : t('{n} 个路由组', { n: pickedGroups.length }),
+      )
+    }
   }
-  if (providers.length) parts.push(providers.map(providerLabel).join(t('、')))
+  if (providers.length) {
+    const names = providers.map(providerLabel).join(t('、'))
+    parts.push(pDeny ? t('排除 {names}', { names }) : names)
+  }
   if (pickedAccounts.length) {
-    parts.push(
-      pickedAccounts.length === 1
-        ? accountDisplayLabel(pickedAccounts[0], accounts)
-        : t('{n} 个账号', { n: pickedAccounts.length }),
-    )
+    if (aDeny) {
+      parts.push(t('排除 {n} 个账号', { n: pickedAccounts.length }))
+    } else {
+      parts.push(
+        pickedAccounts.length === 1
+          ? accountDisplayLabel(pickedAccounts[0], accounts)
+          : t('{n} 个账号', { n: pickedAccounts.length }),
+      )
+    }
   }
-  if (models.length) parts.push(t('{n} 个模型', { n: models.length }))
+  if (models.length) {
+    parts.push(mDeny ? t('排除 {n} 个模型', { n: models.length }) : t('{n} 个模型', { n: models.length }))
+  }
   return parts.join(' · ')
 }
 
@@ -187,15 +210,27 @@ function scopeTitle(
   if (!providers.length && !pickedAccounts.length && !pickedGroups.length && !models.length) {
     return t('不限制访问范围：可用全部提供商与全部对外模型')
   }
+  const pDeny = normalizeListMode(k.providerListMode) === 'deny'
+  const aDeny = normalizeListMode(k.accountListMode) === 'deny'
+  const gDeny = normalizeListMode(k.routingGroupListMode) === 'deny'
+  const mDeny = normalizeListMode(k.modelListMode) === 'deny'
   const lines: string[] = []
   if (pickedGroups.length) {
-    lines.push(t('绑定路由组：{names}', { names: pickedGroups.map(id => groupDisplayLabel(id, groups)).join(t('、')) }))
+    const names = pickedGroups.map(id => groupDisplayLabel(id, groups)).join(t('、'))
+    lines.push(gDeny ? t('排除路由组：{names}', { names }) : t('绑定路由组：{names}', { names }))
   }
-  if (providers.length) lines.push(t('可用提供商：{names}', { names: providers.map(providerLabel).join(t('、')) }))
+  if (providers.length) {
+    const names = providers.map(providerLabel).join(t('、'))
+    lines.push(pDeny ? t('排除提供商：{names}', { names }) : t('可用提供商：{names}', { names }))
+  }
   if (pickedAccounts.length) {
-    lines.push(t('指定账号：{names}', { names: pickedAccounts.map(id => accountDisplayLabel(id, accounts)).join(t('、')) }))
+    const names = pickedAccounts.map(id => accountDisplayLabel(id, accounts)).join(t('、'))
+    lines.push(aDeny ? t('排除账号：{names}', { names }) : t('指定账号：{names}', { names }))
   }
-  if (models.length) lines.push(t('可用模型：{names}', { names: models.join(t('、')) }))
+  if (models.length) {
+    const names = models.join(t('、'))
+    lines.push(mDeny ? t('排除模型：{names}', { names }) : t('可用模型：{names}', { names }))
+  }
   return lines.join('\n')
 }
 
@@ -222,6 +257,10 @@ function KeysPage() {
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set())
   const [modal, setModal] = React.useState<{ key: KeyEntry | null } | null>(null)
+  const [batchModalOpen, setBatchModalOpen] = React.useState(false)
+  const [batchBusy, setBatchBusy] = React.useState(false)
+  const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [ccSwitchKey, setCcSwitchKey] = React.useState<KeyEntry | null>(null)
   const [, setVersion] = React.useState(0)
 
   const pendingRef = React.useRef<Set<string>>(new Set())
@@ -309,6 +348,29 @@ function KeysPage() {
     )
   }
 
+  async function cloneKey(k: KeyEntry): Promise<void> {
+    const api = shared().workbuddyDesktop
+    if (!api?.cloneKey) return
+    if (pendingRef.current.has(k.id)) return
+    pendingRef.current.add(k.id)
+    setPending(new Set(pendingRef.current))
+    try {
+      const next = await api.cloneKey(k.id)
+      accept(next)
+      const createdName = next?.created?.name?.trim()
+      toast(
+        createdName
+          ? t('已克隆为「{name}」', { name: createdName })
+          : t('Key 已克隆'),
+      )
+    } catch (error) {
+      toast(t('克隆失败：{reason}', { reason: errorMessage(error) }), 'err')
+    } finally {
+      pendingRef.current.delete(k.id)
+      setPending(new Set(pendingRef.current))
+    }
+  }
+
   React.useLayoutEffect(() => {
     handle = {
       load: loadPanel,
@@ -364,8 +426,97 @@ function KeysPage() {
     })
   }, [keys, accountsList, routingGroupsList, filter, query])
 
+  React.useEffect(() => {
+    setSelectedIds(prev => {
+      if (prev.size === 0) return prev
+      const validIds = new Set(keys.map(item => item.id))
+      let changed = false
+      const next = new Set<string>()
+      prev.forEach(id => {
+        if (validIds.has(id)) next.add(id)
+        else changed = true
+      })
+      return changed ? next : prev
+    })
+  }, [keys])
+
   const paging = useClientPaging(filtered.length, 'keys')
   const list = paging.paged ? paging.slice(filtered) : filtered
+  const visibleIds = React.useMemo(() => list.map(item => item.id), [list])
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every(id => selectedIds.has(id))
+  const someVisibleSelected = visibleIds.some(id => selectedIds.has(id))
+  const selectedEntries = React.useMemo(
+    () => keys.filter(item => selectedIds.has(item.id)),
+    [keys, selectedIds],
+  )
+  const hiddenSelectedCount = React.useMemo(() => {
+    const visibleSet = new Set(visibleIds)
+    let count = 0
+    selectedIds.forEach(id => { if (!visibleSet.has(id)) count += 1 })
+    return count
+  }, [selectedIds, visibleIds])
+
+  function toggleSelectAllVisible(checked: boolean): void {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const id of visibleIds) {
+        if (checked) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
+  function toggleSelectRow(id: string, checked: boolean): void {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  async function batchToggleEnabled(enable: boolean): Promise<void> {
+    const api = shared().workbuddyDesktop
+    if (!api || batchBusy || selectedEntries.length === 0) return
+    setBatchBusy(true)
+    let latest: KeysPayload | null | undefined = null
+    let ok = 0
+    let fail = 0
+    let firstErr = ''
+    try {
+      for (const entry of selectedEntries) {
+        try {
+          latest = await api.updateKey(entry.id, { enabled: enable })
+          ok += 1
+        } catch (err) {
+          fail += 1
+          if (!firstErr) firstErr = errorMessage(err)
+        }
+      }
+      if (latest) accept(latest)
+      else if (ok > 0) await loadPanel()
+      if (fail > 0) {
+        toast(
+          t('已{act} {ok} 把 Key，{fail} 把失败：{reason}', {
+            act: enable ? t('启用') : t('停用'),
+            ok,
+            fail,
+            reason: firstErr,
+          }),
+          'err',
+        )
+      } else if (ok > 0) {
+        toast(
+          enable
+            ? t('已批量启用 {n} 把 Key', { n: ok })
+            : t('已批量停用 {n} 把 Key', { n: ok }),
+        )
+      }
+    } finally {
+      setBatchBusy(false)
+    }
+  }
   const columns = visibleColumns()
   const hasUsableKey = enabledCount > 0
   const badgeText = hasUsableKey
@@ -374,6 +525,7 @@ function KeysPage() {
 
   function cell(columnKey: string, k: KeyEntry, busyRow: boolean): React.ReactNode {
     const enabled = k.enabled !== false
+    const expired = isKeyExpired(k)
     switch (columnKey) {
       case 'name': {
         const hasScope = (k.allowedProviders?.length ?? 0) > 0
@@ -389,6 +541,11 @@ function KeysPage() {
               {!enabled ? (
                 <Badge shape='tag' variant='outline' className='px-1.5 text-[10px]'>
                   {t('已停用')}
+                </Badge>
+              ) : null}
+              {expired ? (
+                <Badge shape='tag' variant='warning' className='px-1.5 text-[10px]'>
+                  {t('已过期')}
                 </Badge>
               ) : null}
             </div>
@@ -445,10 +602,18 @@ function KeysPage() {
         return <UsageCell entry={k} />
       case 'time': {
         const full = k.createdAt ? shared().wbApp?.formatTime?.(k.createdAt) : ''
+        const expiryText = k.expiresAt ? formatKeyTimeShort(k.expiresAt) : ''
         return (
-          <span className='keys-time-text' title={full || undefined}>
-            {formatKeyTimeShort(k.createdAt)}
-          </span>
+          <div className='keys-time-cell'>
+            <span className='keys-time-text' title={full || undefined}>
+              {formatKeyTimeShort(k.createdAt)}
+            </span>
+            {expiryText ? (
+              <span className={`keys-time-sub ${expired ? 'is-expired' : ''}`}>
+                {expired ? t('已过期 {time}', { time: expiryText }) : t('到期 {time}', { time: expiryText })}
+              </span>
+            ) : null}
+          </div>
         )
       }
       case 'state':
@@ -465,6 +630,31 @@ function KeysPage() {
       case 'act':
         return (
           <div className='row-actions'>
+            <Button
+              size='sm'
+              variant='ghost'
+              disabled={busyRow || !enabled || expired || !k.key}
+              title={
+                !enabled
+                  ? t('请先启用此 Key 再导入')
+                  : expired
+                    ? t('此 Key 已过期，请先延长有效期')
+                    : t('一键导入到 CC Switch')
+              }
+              onClick={() => setCcSwitchKey(k)}
+            >
+              <ExternalLinkIcon size={13} />
+              CC Switch
+            </Button>
+            <Button
+              size='sm'
+              variant='ghost'
+              disabled={busyRow}
+              title={t('一键克隆为新 Key（继承全部配置）')}
+              onClick={() => void cloneKey(k)}
+            >
+              {t('克隆')}
+            </Button>
             <Button size='sm' variant='ghost' disabled={busyRow} onClick={() => setModal({ key: k })}>
               {t('编辑')}
             </Button>
@@ -542,11 +732,65 @@ function KeysPage() {
               }}
             />
           </div>
+
+          {selectedEntries.length > 0 ? (
+            <div className='keys-batch-bar'>
+              <div className='keys-batch-left'>
+                <span className='keys-batch-count'>
+                  {t('已选')} <b>{selectedEntries.length}</b> {t('把 Key')}
+                </span>
+                {hiddenSelectedCount > 0 ? (
+                  <Badge shape='tag' variant='outline'>
+                    {t('另有 {n} 把不在当前页或已筛选隐藏，仍参与操作', { n: hiddenSelectedCount })}
+                  </Badge>
+                ) : (
+                  <span className='keys-batch-hint'>
+                    {t('仅覆盖改动项，未改动配置保留各 Key 原值')}
+                  </span>
+                )}
+              </div>
+              <div className='keys-batch-actions'>
+                <Button
+                  size='sm'
+                  variant='default'
+                  disabled={batchBusy}
+                  onClick={() => setBatchModalOpen(true)}
+                >
+                  {t('批量编辑 ({n})', { n: selectedEntries.length })}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={batchBusy}
+                  onClick={() => void batchToggleEnabled(true)}
+                >
+                  {t('批量启用')}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={batchBusy}
+                  onClick={() => void batchToggleEnabled(false)}
+                >
+                  {t('批量停用')}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  disabled={batchBusy}
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  {t('取消选择')}
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </CardHeader>
 
         <div className='models-table-wrap'>
           <Table container={false} className='models-table keys-table'>
             <colgroup>
+              <col className='k-check' />
               <col className='k-name' data-col='name' />
               <col className='k-key' data-col='key' />
               <col className='k-concurrency' data-col='concurrency' />
@@ -557,21 +801,43 @@ function KeysPage() {
             </colgroup>
             <TableHeader>
               <TableRow>
+                <TableHead className='cell-check ta-center'>
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    indeterminate={!allVisibleSelected && someVisibleSelected}
+                    disabled={visibleIds.length === 0 || batchBusy}
+                    aria-label={t('全选当前页 Key')}
+                    onCheckedChange={next => toggleSelectAllVisible(Boolean(next))}
+                  />
+                </TableHead>
                 <TableHead data-col='name'>{t('名称与范围')}</TableHead>
                 <TableHead data-col='key'>Key</TableHead>
                 <TableHead data-col='concurrency'>{t('并发上限')}</TableHead>
                 <TableHead data-col='usage'>{t('用量限制')}</TableHead>
                 <TableHead data-col='time'>{t('创建时间')}</TableHead>
-                <TableHead className='text-center' data-col='state'>{t('启用')}</TableHead>
-                <TableHead className='r' data-col='act'>{t('操作')}</TableHead>
+                <TableHead data-col='state'>{t('启用')}</TableHead>
+                <TableHead data-col='act'>{t('操作')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {list.length ? list.map(k => {
-                const busyRow = pending.has(k.id)
+                const busyRow = pending.has(k.id) || batchBusy
                 const enabled = k.enabled !== false
+                const selected = selectedIds.has(k.id)
                 return (
-                  <TableRow key={k.id} className={enabled ? '' : 'off'} data-id={k.id}>
+                  <TableRow
+                    key={k.id}
+                    className={(enabled ? '' : 'off ') + (selected ? 'is-selected' : '')}
+                    data-id={k.id}
+                  >
+                    <TableCell className='cell-check ta-center'>
+                      <Checkbox
+                        checked={selected}
+                        disabled={batchBusy}
+                        aria-label={t('选择「{name}」', { name: k.name || k.masked || t('未命名') })}
+                        onCheckedChange={next => toggleSelectRow(k.id, Boolean(next))}
+                      />
+                    </TableCell>
                     {columns.map(column => (
                       <TableCell key={column.key} className={`${CELL_CLASS[column.key] ?? ''} ta-${column.align}`}>
                         {cell(column.key, k, busyRow)}
@@ -581,7 +847,7 @@ function KeysPage() {
                 )
               }) : (
                 <TableRow>
-                  <TableCell colSpan={columns.length} className='empty'>
+                  <TableCell colSpan={columns.length + 1} className='empty'>
                     {!data
                       ? t('加载中…')
                       : keys.length === 0
@@ -659,6 +925,39 @@ function KeysPage() {
               if (revealId) setRevealed(prev => new Set(prev).add(revealId))
               accept(next)
             }}
+          />
+        ) : null}
+
+        {batchModalOpen && selectedEntries.length > 0 ? (
+          <KeyBatchModal
+            targets={selectedEntries}
+            providers={providersOf(data)}
+            accounts={accountsList}
+            routingGroups={routingGroupsList}
+            modelsByProvider={modelsByProviderOf(data)}
+            onClose={() => setBatchModalOpen(false)}
+            onSaved={(next, summary) => {
+              accept(next)
+              if (summary.failed === 0) {
+                toast(
+                  t('已批量更新 {n} 把 Key 的「{fields}」，其余配置保持原值', {
+                    n: summary.updated,
+                    fields: summary.fields.join(t('、')),
+                  }),
+                )
+              }
+            }}
+          />
+        ) : null}
+
+        {ccSwitchKey ? (
+          <CcSwitchModal
+            entry={ccSwitchKey}
+            scopeSummary={scopeText(ccSwitchKey, accountsList, routingGroupsList)}
+            routingGroups={routingGroupsList}
+            accounts={accountsList}
+            modelsByProvider={modelsByProviderOf(data)}
+            onClose={() => setCcSwitchKey(null)}
           />
         ) : null}
       </Card>

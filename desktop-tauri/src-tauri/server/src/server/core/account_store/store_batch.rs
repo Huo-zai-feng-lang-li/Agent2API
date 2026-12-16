@@ -330,9 +330,8 @@ impl AccountStore {
             ));
         }
         if let Some(proxy) = allowed.get("proxy") {
-            // 无代理时说「无代理（直连）」，否则用 describe 出来的 label
             let label = if proxy.is_null() {
-                "无代理（直连）".to_string()
+                "系统代理".to_string()
             } else {
                 describe_account_proxy(Some(proxy))
                     .get("label")
@@ -486,6 +485,7 @@ impl AccountStore {
         for (id, provider) in removed_owners {
             self.invalidate_catpaw_sessions(&id, &provider);
         }
+        self.cleanup_deleted_accounts(&targets);
         Ok(json!({ "removed": removed, "failed": failed, "list": snapshot }))
     }
 

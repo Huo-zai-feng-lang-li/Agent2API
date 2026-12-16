@@ -16,14 +16,57 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{TimeZone, Utc};
 use serde_json::Value;
 
 use crate::server::db::Db;
-use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry};
+use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry, OwnedNewEntry};
+
+const DEBUG_QUEUE_CAPACITY: usize = 1024;
+const DEBUG_BATCH_MAX: usize = 64;
+
+/// 调试日志的后台有界写入通道：调用线程仅做非阻塞入队，绝不因写 debug 日志去抢数据库锁。
+static DEBUG_QUEUE: OnceLock<mpsc::SyncSender<OwnedNewEntry>> = OnceLock::new();
+
+fn debug_queue() -> &'static mpsc::SyncSender<OwnedNewEntry> {
+    DEBUG_QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<OwnedNewEntry>(DEBUG_QUEUE_CAPACITY);
+        let _ = std::thread::Builder::new()
+            .name("log-debug-writer".to_string())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut batch = Vec::with_capacity(DEBUG_BATCH_MAX);
+                    batch.push(first);
+                    while batch.len() < DEBUG_BATCH_MAX {
+                        match rx.try_recv() {
+                            Ok(next) => batch.push(next),
+                            Err(_) => break,
+                        }
+                    }
+                    if let Some(store) = store() {
+                        store.append_batch(batch);
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn enqueue_debug(level: &str, category: &str, message: String, data: Option<Value>) {
+    if store().is_none() {
+        return;
+    }
+    let _ = debug_queue().try_send(OwnedNewEntry {
+        level: level.to_string(),
+        category: category.to_string(),
+        message,
+        data,
+        ts: Some(now_ms()),
+    });
+}
 
 /// 进程内唯一的日志库实例。启动时由 `init_store` 装入。
 static STORE: OnceLock<LogStore> = OnceLock::new();
@@ -68,6 +111,11 @@ pub fn init_file_sink() {
     let _ = FILE_SINK.set(sink);
 }
 
+/// 当前是否已启用本地日志文件通道（供崩溃钩子判断是否需要兜底直写）。
+pub fn file_sink_enabled() -> bool {
+    FILE_SINK.get().is_some_and(Option::is_some)
+}
+
 /// 初始化日志库。重复调用只生效一次（OnceLock 语义），返回是否本次装入成功。
 ///
 /// 在 `ServerState::bootstrap` 里调用 —— 数据库就绪之后、其余模块之前，
@@ -90,9 +138,7 @@ pub fn init_store(db: Option<Db>, verbose: bool) -> bool {
     if STORE.get().is_some() {
         return false;
     }
-    let store = LogStore::with_db(db, || {
-        crate::server::config::retention_settings().log_days
-    });
+    let store = LogStore::with_db(db, || crate::server::config::retention_settings().log_days);
     store.prune();
     let _ = STORE.set(store);
     true
@@ -105,8 +151,7 @@ fn store() -> Option<&'static LogStore> {
 
 /// 是否开启 verbose（默认关闭，与 Node 版一致）
 pub fn is_verbose() -> bool {
-    *VERBOSE.get().unwrap_or(&false)
-        || crate::server::config::debug_mode_enabled()
+    *VERBOSE.get().unwrap_or(&false) || crate::server::config::debug_mode_enabled()
 }
 
 /// 当前毫秒 Unix 时间戳（对应 Node 版 `Date.now()`）。
@@ -237,13 +282,15 @@ pub fn log(tag: &str, text: &str) {
     };
     // 与 Node 版一致：message 为「标签 + 文案」，前端列表里能直接看到来源
     let message = format!("{tag} {trimmed}");
-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
-        level: infer_level(tag, trimmed),
-        category: category_of(tag),
-        message: &message,
-        data: None,
-        ts: None,
-    }));
+    crate::server::core::blocking::in_place(|| {
+        store.append(NewEntry {
+            level: infer_level(tag, trimmed),
+            category: category_of(tag),
+            message: &message,
+            data: None,
+            ts: None,
+        })
+    });
 }
 
 /// 显式指定级别的日志，其余行为与 `log()` 完全一致。
@@ -254,28 +301,36 @@ pub fn log(tag: &str, text: &str) {
 /// 调用方手里就有失败数，按它选 `"info"` / `"error"` 即可。
 pub fn log_with_level(tag: &str, text: &str, level: &str) {
     console_line(tag, text);
-    if matches!(level, "debug" | "verbose" | "trace") && !is_verbose() {
+    let is_debug = matches!(level, "debug" | "verbose" | "trace");
+    if is_debug && !is_verbose() {
         return;
     }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
     }
+    let message = format!("{tag} {trimmed}");
+    if is_debug {
+        enqueue_debug(level, category_of(tag), message, None);
+        return;
+    }
     let Some(store) = store() else {
         return;
     };
-    let message = format!("{tag} {trimmed}");
-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
-        level,
-        category: category_of(tag),
-        message: &message,
-        data: None,
-        ts: None,
-    }));
+    crate::server::core::blocking::in_place(|| {
+        store.append(NewEntry {
+            level,
+            category: category_of(tag),
+            message: &message,
+            data: None,
+            ts: None,
+        })
+    });
 }
 
 /// 调试日志：只有开关打开时才入库（对应 Node 版 verbose()）。
-/// 控制台始终输出，方便排障时用普通启动也能看到细节。
+/// 控制台始终输出，方便排障时用普通启动也能看到细节；入库走后台有界队列合批写入，
+/// 避免在 HTTP 请求入口或高频路径上同步抢占全局数据库锁。
 ///
 /// 想「一行都别写」的热路径调用点用 [`verbose_hot`]；这里的控制台输出是有意
 /// 保留的：签到失败、凭证维护失败这类低频排障信息只有开详细日志才入库，
@@ -289,17 +344,7 @@ pub fn verbose(tag: &str, text: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let Some(store) = store() else {
-        return;
-    };
-    let message = format!("{tag} {trimmed}");
-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
-        level: "debug",
-        category: category_of(tag),
-        message: &message,
-        data: None,
-        ts: None,
-    }));
+    enqueue_debug("debug", category_of(tag), format!("{tag} {trimmed}"), None);
 }
 
 /// 热路径的调试日志：**先判开关**，关着时连 stderr 都不碰。
@@ -328,17 +373,26 @@ pub fn log_event(
     message: &str,
     data: Option<Value>,
 ) -> Option<LogEntry> {
-    if matches!(level, "debug" | "verbose" | "trace") && !is_verbose() {
+    let is_debug = matches!(level, "debug" | "verbose" | "trace");
+    if is_debug && !is_verbose() {
+        return None;
+    }
+    if is_debug {
+        if !message.trim().is_empty() {
+            enqueue_debug(level, category, message.to_string(), data);
+        }
         return None;
     }
     let store = store()?;
-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
-        level,
-        category,
-        message,
-        data: data.as_ref(),
-        ts: None,
-    }))
+    crate::server::core::blocking::in_place(|| {
+        store.append(NewEntry {
+            level,
+            category,
+            message,
+            data: data.as_ref(),
+            ts: None,
+        })
+    })
 }
 
 /// 供路由层读取日志库（查询/统计/清空）。未初始化时返回 None，
@@ -384,11 +438,13 @@ mod tests {
     /// 正常成功文案不得被判成 error，否则等于常挂红标。
     #[test]
     fn infer_level_treats_plain_success_as_info() {
-        assert_eq!(infer_level("[Checkin]", "⏰ 定时签到开始（到点触发）"), "info");
+        assert_eq!(
+            infer_level("[Checkin]", "⏰ 定时签到开始（到点触发）"),
+            "info"
+        );
         assert_eq!(
             infer_level("[Checkin]", "定时签到完成: 2/2 个账号成功领取"),
             "info"
         );
     }
 }
-

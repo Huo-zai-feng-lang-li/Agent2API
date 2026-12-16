@@ -99,6 +99,10 @@ pub(crate) async fn scope_selection<F: Future>(provider: &str, account: &str,
     }, work).await
 }
 
+pub(crate) fn is_direct(provider: &str, account: &str) -> Option<bool> {
+    current(provider, account).ok().map(|(_, selected)| selected.direct)
+}
+
 pub(crate) fn select(provider: &str, account: &str, proxy: Option<&ResolvedProxy>, direct: bool) {
     let _ = CURRENT.try_with(|scope| {
         if scope.failed.get() { return; }
@@ -106,7 +110,7 @@ pub(crate) fn select(provider: &str, account: &str, proxy: Option<&ResolvedProxy
         let choice = if scope.request.is_none() {
             Choice::Legacy(proxy.cloned())
         } else if proxy.is_none() && !direct {
-            Choice::Unspecified
+            Choice::Path(Ok(chain::capture_system_proxy()))
         } else {
             Choice::Path(chain::capture_selected(proxy.cloned()))
         };
@@ -223,10 +227,20 @@ pub(super) fn apply(params: &mut Value) -> Result<(), GatewayError> {
 
 /// 对话只投影一次：有选号快照就使用它；缺scope等兼容场景才沿用原参数出口。
 /// fallback绝不能成为EgressSelection，None也不能补成真实对话的直连来源。
-pub(super) fn apply_conversation(params: &mut Value, fallback: Option<ResolvedProxy>) -> Result<(), GatewayError> {
+pub(super) fn apply_conversation(
+    params: &mut Value,
+    fallback: Option<ResolvedProxy>,
+    default_direct: bool,
+) -> Result<(), GatewayError> {
     if apply_current(params)? { return Ok(()); }
     let proxy = fallback.as_ref().map(chain::wire_json).transpose()
         .map_err(|message| GatewayError::with_status(502, message))?.unwrap_or(Value::Null);
-    if let Some(fields) = params.as_object_mut() { fields.insert("proxy".to_string(), proxy); }
+    if let Some(fields) = params.as_object_mut() {
+        let is_direct = proxy.is_null() && default_direct;
+        fields.insert("proxy".to_string(), proxy);
+        if is_direct {
+            fields.insert("proxy_override".to_string(), Value::Bool(true));
+        }
+    }
     Ok(())
 }

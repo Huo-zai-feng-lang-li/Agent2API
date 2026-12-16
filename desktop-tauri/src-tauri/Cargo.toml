@@ -1,6 +1,6 @@
 [package]
 name = "workbuddy-proxy-desktop"
-version = "3.6.31"
+version = "3.7.1"
 description = "Agent2API 桌面端 — AI 路由网关与 Agent 客户端接管"
 authors = ["Agent2API"]
 edition = "2021"
@@ -54,6 +54,7 @@ agent2api-server = { path = "server" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = "2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -188,10 +189,15 @@ windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
   "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_LibraryLoader",
   "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 # AutoClaw 适配器要解 Electron safeStorage 的 os_crypt 密钥：DPAPI 的
 # CryptUnprotectData（providers/autoclaw/crypto.rs，架构文档 §10.1 指定的依赖）。
@@ -235,11 +241,3 @@ codegen-units = 8
 lto = "thin"
 opt-level = "s"
 strip = true
-
-# 网关本体（转发进程）按**速度**编译，而不是跟着上面的体积档走。
-# 它的热路径全是 JSON 解析/序列化、SSE 逐帧解析与字节处理，这些代码在
-# `opt-level = "s"` 下典型损失 15–30% CPU：单请求体感不出来，并发吞吐差距明显。
-# 只覆盖这一个包 —— 桌面外壳与其余 workspace 成员继续按体积优化，安装包体积
-# 只受网关二进制影响（几 MB 量级）。
-[profile.release.package.agent2api-server]
-opt-level = 3

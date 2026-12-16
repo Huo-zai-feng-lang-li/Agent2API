@@ -38,8 +38,14 @@ fn response(result: Result<Value, String>) -> Response {
     }
 }
 
-async fn run_json(action: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Response {
-    match crate::server::core::blocking::run(action).await {
+async fn run_json(
+    state: ServerState,
+    action: impl FnOnce(&ServerState) -> Result<Value, String> + Send + 'static,
+) -> Response {
+    let result = crate::server::core::blocking::run(move || {
+        agents::with_local_gateway(&state, || action(&state))
+    }).await;
+    match result {
         Ok(result) => response(result),
         Err(error) => management_error(500, error.to_string()),
     }
@@ -59,14 +65,7 @@ pub async fn list_agents(
         query.refresh.as_deref().map(str::trim),
         Some("1" | "true" | "TRUE")
     );
-    match crate::server::core::blocking::run(move || {
-        agents::snapshot_with_options(state.port, force_refresh)
-    })
-    .await
-    {
-        Ok(value) => ok_json(value),
-        Err(error) => management_error(500, error.to_string()),
-    }
+    run_json(state, move |state| Ok(agents::snapshot_with_options(state.port, force_refresh))).await
 }
 
 #[derive(serde::Deserialize)]
@@ -76,7 +75,7 @@ pub struct ModelQuery {
 }
 
 pub async fn list_models(State(state): State<ServerState>, Query(query): Query<ModelQuery>) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         agents::catalog::models(state.store(), query.gateway_key_id.as_deref())
             .map(|models| json!({ "models": models }))
     })
@@ -85,7 +84,7 @@ pub async fn list_models(State(state): State<ServerState>, Query(query): Query<M
 
 /// GET /api/agents/gateway-context —— 供桌面远端模式读取默认模型与可用网关 Key（不触发服务端本机客户端扫描）。
 pub async fn gateway_context(State(state): State<ServerState>) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let ctx = agents::local_gateway_context(state.port);
         let keys: Vec<Value> = ctx
             .keys
@@ -99,6 +98,10 @@ pub async fn gateway_context(State(state): State<ServerState>) -> Response {
                     "allowedProviders": key.allowed_providers,
                     "allowedAccounts": key.allowed_accounts,
                     "allowedRoutingGroups": key.allowed_routing_groups,
+                    "providerListMode": key.list_modes.providers.as_str(),
+                    "accountListMode": key.list_modes.accounts.as_str(),
+                    "routingGroupListMode": key.list_modes.routing_groups.as_str(),
+                    "modelListMode": key.list_modes.models.as_str(),
                 })
             })
             .collect();
@@ -111,7 +114,7 @@ pub async fn gateway_context(State(state): State<ServerState>) -> Response {
 }
 
 pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         // 路径偏好不改变客户端自身的配置加载位置。
@@ -225,7 +228,7 @@ fn selected_profile(
 }
 
 pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -233,13 +236,17 @@ pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> R
         if action.starts_with("config-") {
             return agents::configuration_actions::create_preview(def, &payload, state.store(), state.port);
         }
+        if action == "codex-context" {
+            return agents::codex_context::create_preview(def, &path, &payload);
+        }
         if action == "native-edit" || action == "native-delete" {
             return agents::native::create_preview(def, &path, &payload, state.port);
         }
         if action == "restore" || action == "disconnect" {
             return agents::apply::restore_preview(def, &path, action == "disconnect");
         }
-        let profile = selected_profile(def, &payload, true)?;
+        let mut profile = selected_profile(def, &payload, true)?;
+        agents::catalog::sync_profile(state.store(), def, Some(&path), &mut profile, None, true)?;
         agents::catalog::validate_profile(state.store(), &profile)?;
         agents::preview::create(def, &path, &profile, &operation(def, &payload)?, state.port)
     })
@@ -247,17 +254,20 @@ pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> R
 }
 
 pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
         let action = text(&payload, "operation");
         let applied = if action.starts_with("config-") {
             agents::configuration_actions::apply(def, &payload, state.store(), state.db(), state.port)?
+        } else if action == "codex-context" {
+            agents::codex_context::apply(def, &path, &payload)?
         } else if action == "native-edit" || action == "native-delete" {
             agents::native::apply(def, &path, &payload, state.port)?
         } else {
-            let profile = selected_profile(def, &payload, false)?;
+            let mut profile = selected_profile(def, &payload, false)?;
+            agents::catalog::sync_profile(state.store(), def, Some(&path), &mut profile, None, true)?;
             agents::catalog::validate_profile(state.store(), &profile)?;
             agents::apply::apply(def, &path, &profile, &operation(def, &payload)?, text(&payload, "token"), state.port)?
         };
@@ -271,7 +281,7 @@ pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Res
 }
 
 pub async fn restore_client(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -291,12 +301,12 @@ pub async fn restore_client(State(state): State<ServerState>, body: Bytes) -> Re
 }
 
 pub async fn import_client(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
         let mut live = agents::discover::read(def, &path)?;
-        let gateway = format!("http://127.0.0.1:{}", state.port);
+        let gateway = agents::validate::gateway_base_or(state.port);
         for profile in &mut live {
             profile.kind = agents::kind_of(&profile.base_url, &gateway).into();
         }
@@ -573,6 +583,45 @@ pub async fn ingest_client_local_direct(
             "success": true,
             "report": report,
             "stats": device_stats,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err(error)) => management_error(400, error),
+        Err(error) => management_error(500, error.to_string()),
+    }
+}
+
+/// PUT /api/agents/local-direct/device-name —— 更新指定远端客户端设备在历史本机直连记录中的别名。
+pub async fn rename_client_local_direct_device(
+    State(state): State<ServerState>,
+    body: Bytes,
+) -> Response {
+    let parsed = match payload(&body) {
+        Ok(value) => value,
+        Err(error) => return management_error(400, error),
+    };
+    let device_id = text(&parsed, "deviceId").to_string();
+    if !valid_device_id(&device_id) {
+        return management_error(400, "缺少有效的 deviceId");
+    }
+    let raw_name = text(&parsed, "deviceName");
+    if raw_name.is_empty() {
+        return management_error(400, "设备名称不能为空");
+    }
+    if raw_name.chars().any(char::is_control) {
+        return management_error(400, "设备名称不能包含控制字符");
+    }
+    let device_name: String = raw_name.chars().take(48).collect();
+    let stats = state.request_stats();
+    match crate::server::core::blocking::run(move || {
+        let updated = stats.rename_local_direct_device(&device_id, &device_name)?;
+        Ok::<Value, String>(json!({
+            "success": true,
+            "deviceId": device_id,
+            "deviceName": device_name,
+            "updated": updated,
         }))
     })
     .await

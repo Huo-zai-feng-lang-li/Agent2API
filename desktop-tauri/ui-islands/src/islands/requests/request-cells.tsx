@@ -24,6 +24,7 @@ import {
   phaseTitleOf,
 } from './request-phase'
 import { ProcessSignalIcon, UpwardMapArrowIcon, type SignalIconKind } from './request-signal-icons'
+import { describeLocalDirectSource, useClientDeviceIdentity } from './local-direct-device'
 
 export type RequestEntry = {
   rowId?: number
@@ -39,6 +40,8 @@ export type RequestEntry = {
   promptTokens?: number; completionTokens?: number; totalTokens?: number; cacheReadTokens?: number
   cacheCreationTokens?: number; cacheCreation1hTokens?: number
   costUsd?: number | null; costPriced?: boolean; priceSource?: ModelPricingInfo['source']
+  requestedServiceTier?: string; outboundServiceTier?: string; responseServiceTier?: string
+  effectiveServiceTier?: string; serviceTierAdaptation?: string
   credit?: number | null
   route?: unknown
   attempts?: number; attemptDetails?: unknown[]; sensitiveHits?: unknown[]; privacyHits?: unknown[]
@@ -57,10 +60,12 @@ export type RequestEntry = {
   isTest?: boolean
   phase?: string; phaseElapsedMs?: number | null; phaseStartedAt?: number | null
   client?: string
+  clientIp?: string
   clientLabel?: string
   clientEvidence?: import('../../../../ui-shared/client-identification').ClientEvidence
   apiKeyId?: string; apiKeyName?: string; apiKeySource?: string
   origin?: string
+  deviceId?: string; deviceName?: string
 }
 
 export type VisibleColumn = {
@@ -432,6 +437,7 @@ export function RequestCell({
   onOpenDetail: (entry: RequestEntry) => void
 }): React.ReactNode {
   const pricing = usePricingDisplay()
+  const currentDevice = useClientDeviceIdentity()
   const { align, key } = column
   const base = column.sel.slice(1) + (key === 'dur' || key === 'speed' || key === 'billing' ? ' req-num' : '')
   const className = `${base} ta-${align}`
@@ -478,15 +484,18 @@ export function RequestCell({
       const clientTitle = entry.clientEvidence?.userAgent || entry.clientUserAgent || t('来源客户端：{client}', { client: clientLabel })
       const testSub = keyLabel && keyLabel !== clientLabel ? keyLabel : t('面板内置')
       const showKeySub = keyLabel && keyLabel !== clientLabel
+      const localDirectInfo = entry.origin === 'local_direct'
+        ? describeLocalDirectSource(entry, currentDevice, t)
+        : null
       return (
         <span key={key} className={className}>
           <ClientBrand entry={entry} label={clientLabel} title={clientTitle} />
-          {entry.origin === 'local_direct' ? (
+          {localDirectInfo ? (
             <span
               className='req-sub-indent'
-              title={t('本机直接发起（未经过本网关），由本地记录采集统计')}
+              title={localDirectInfo.tooltip}
             >
-              {t('本机直连')}
+              {localDirectInfo.shortLabel}
             </span>
           ) : entry.isTest ? (
             <span
@@ -530,6 +539,19 @@ export function RequestCell({
             <span className='req-acct req-sub-indent is-empty'
               title={t('请求在任何账号接手之前就失败了')}>—</span>
           )}
+        </span>
+      )
+    }
+
+    case 'clientIp': {
+      const ip = String(entry.clientIp ?? '').trim()
+      return (
+        <span
+          key={key}
+          className={`${className} font-mono text-[11px] truncate${ip ? '' : ' text-muted-foreground'}`}
+          title={ip || t('未记录 IP')}
+        >
+          {ip || '—'}
         </span>
       )
     }
@@ -658,12 +680,35 @@ export function RequestCell({
       ) : null
       const speedCls = !showRate
         ? ' is-dim'
-        : speedInfo!.estimated
-          ? ' is-estimated'
-          : toneClass(speedTone(speedInfo!.rate))
+        : toneClass(speedTone(speedInfo!.rate))
+      const tier = entry.effectiveServiceTier || entry.outboundServiceTier || entry.requestedServiceTier
+      const tierBadge = tier === 'ultrafast' ? (
+        <span
+          className='inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold bg-amber-500/20 text-amber-600 dark:text-amber-400'
+          title={t('超高速档位 (Ultrafast) · 客户端：{req} / 出站：{out} / 上游回传：{resp}', {
+            req: entry.requestedServiceTier || 'default',
+            out: entry.outboundServiceTier || 'default',
+            resp: entry.responseServiceTier || '—',
+          })}
+        >
+          ⚡⚡ Ultrafast
+        </span>
+      ) : tier === 'priority' ? (
+        <span
+          className='inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400'
+          title={t('快速档位 (Fast) · 客户端：{req} / 出站：{out} / 上游回传：{resp}', {
+            req: entry.requestedServiceTier || 'default',
+            out: entry.outboundServiceTier || 'default',
+            resp: entry.responseServiceTier || '—',
+          })}
+        >
+          ⚡ Fast
+        </span>
+      ) : null
       return (
         <span key={key} className={className} title={tip}>
           {modePill}
+          {tierBadge}
           <span className={`req-speed-val${speedCls}`}>
             {showRate ? speedInfo!.text : '—'}
           </span>
@@ -790,12 +835,12 @@ export function RequestCell({
   }
 }
 
-export function headRow(columns: VisibleColumn[], namesHidden: boolean): React.ReactNode {
+export function headRow(columns: VisibleColumn[], namesHidden: boolean, headerAlign: 'left' | 'center' | 'right' = 'center'): React.ReactNode {
   return (
     <div className='req-head' key='__head'>
       {columns.map(column => (
         <span key={column.key} data-col={column.key}
-          className={`${column.sel.slice(1)}${column.key === 'dur' || column.key === 'speed' || column.key === 'billing' ? ' req-num' : ''}`}
+          className={`${column.sel.slice(1)}${column.key === 'dur' || column.key === 'speed' || column.key === 'billing' ? ' req-num' : ''} ta-${headerAlign}`}
           title={column.key === 'speed' ? SPEED_HEADER_TIP : undefined}>
           {column.key === 'target' ? (
             <span className='req-target-label'>

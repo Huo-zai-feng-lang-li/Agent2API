@@ -183,8 +183,40 @@ fn no_usage_retry(code: Option<&str>) -> bool {
                     | "credential_refresh_unavailable"
                     | "plugin_busy"
                     | "antigravity_service_restricted"
+                    | "accio_auth"
+                    | "accio_refresh_unconfirmed"
             ) || code.starts_with("cline_refresh_")
         })
+}
+
+fn clear_relogin_after_usage_auth_proven(
+    store: &AccountStore,
+    provider_id: &str,
+    id: &str,
+    evidence: &str,
+) {
+    if id.is_empty()
+        || provider_id == "codearts"
+        || crate::server::core::providers::subscriptions::contains(provider_id)
+    {
+        return;
+    }
+    if store.needs_relogin(id) {
+        crate::server::core::credential_maintenance::note_refresh_success(store, id);
+        logging::log(
+            "[Usage]",
+            &format!("账号 {id} {evidence}，已清除「需要重新登录」标记"),
+        );
+    }
+}
+
+fn error_proves_auth_alive(error: &crate::server::errors::GatewayError) -> bool {
+    error.status_code == 403
+        && (is_verification_required(error.code.as_deref())
+            || matches!(
+                error.code.as_deref(),
+                Some("antigravity_eligibility" | "usage_unavailable")
+            ))
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。
@@ -234,9 +266,29 @@ async fn query_usage_inner(
             501,
         ));
     };
+    let query_before = store.credential_stamp(id);
     match adapter.query_usage(store, id).await {
-        Ok(usage) => Ok(usage),
+        Ok(usage) => {
+            clear_relogin_after_usage_auth_proven(store, provider_id, id, "余额查询成功");
+            Ok(usage)
+        }
         Err(error) => {
+            if error_proves_auth_alive(&error) {
+                clear_relogin_after_usage_auth_proven(
+                    store,
+                    provider_id,
+                    id,
+                    "余额查询已通过登录鉴权（仅账号验证或资格受限）",
+                );
+            }
+            if error.code.as_deref() == Some("accio_refresh_unconfirmed") {
+                crate::server::core::credential_maintenance::note_refresh_failure(
+                    store,
+                    id,
+                    query_before,
+                    &error,
+                );
+            }
             // 不支持刷新的家直接返回原错误（CatPaw：重试必然失败，见上）
             if error.status_code != 401 || !adapter.supports_refresh() || store.needs_relogin(id) || !*refresh_available {
                 return Err(UsageFailure::Request(error.message, error.code, error.status_code));
@@ -524,6 +576,10 @@ async fn sweep_due(store: &AccountStore) {
         limiter::refresh_token_facts(&kinds);
         enforce_token_disable(store, &all_accounts, now);
     }
+    // 系统高负载或虚拟内存紧张时暂停自动用量轮询，防止继续触发脚本插件或网络请求。
+    if crate::server::core::runtime_capacity::limits().background == 0 {
+        return;
+    }
     let records = usage_records::cached_snapshot();
     let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets(store, None, None) {
         Ok((targets, _skipped)) => targets,
@@ -679,5 +735,66 @@ pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str
         payload["results"] = Value::Array(rows);
     }
     payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::db::Db;
+    use crate::server::errors::GatewayError;
+    use tempfile::TempDir;
+
+    fn seed_account(db: &Db, id: &str, provider: &str) {
+        let data = json!({
+            "id": id,
+            "provider": provider,
+            "name": "user@gmail.com",
+            "email": "user@gmail.com",
+            "refreshToken": "1//refresh",
+            "needsRelogin": true,
+            "needsReloginReason": "Antigravity 登录凭证已失效或过期，请重新登录授权",
+            "enabled": true,
+            "priority": 1
+        });
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO accounts(id, provider, priority, enabled, added_at, data)
+                 VALUES(?1, ?2, 1, 1, 1, ?3)",
+                rusqlite::params![id, provider, data.to_string()],
+            )
+        })
+        .expect("db open")
+        .expect("insert account");
+    }
+
+    #[test]
+    fn clears_relogin_after_usage_proves_auth_alive_except_codearts_and_subscriptions() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("temp db");
+        seed_account(&db, "ag-1", "antigravity");
+        seed_account(&db, "ca-1", "codearts");
+        seed_account(&db, "cx-1", "codex-subscription");
+        let store = AccountStore::with_db(Some(db));
+
+        assert!(store.needs_relogin("ag-1"));
+        clear_relogin_after_usage_auth_proven(&store, "antigravity", "ag-1", "余额查询成功");
+        assert!(!store.needs_relogin("ag-1"));
+
+        // CodeArts 与订阅制账号不受余额成功影响
+        clear_relogin_after_usage_auth_proven(&store, "codearts", "ca-1", "余额查询成功");
+        assert!(store.needs_relogin("ca-1"));
+        clear_relogin_after_usage_auth_proven(&store, "codex-subscription", "cx-1", "余额查询成功");
+        assert!(store.needs_relogin("cx-1"));
+
+        let verify = GatewayError::with_status(403, "需要验证").with_code("usage_verification_required");
+        let elig = GatewayError::with_status(403, "资格受限").with_code("antigravity_eligibility");
+        let unauth = GatewayError::with_status(401, "未认证").with_code("antigravity_credentials");
+        assert!(error_proves_auth_alive(&verify));
+        assert!(error_proves_auth_alive(&elig));
+        assert!(!error_proves_auth_alive(&unauth));
+        assert!(no_usage_retry(Some("accio_auth")));
+        assert!(no_usage_retry(Some("accio_refresh_unconfirmed")));
+        assert!(!no_usage_retry(Some("accio_quota")));
+    }
 }
 

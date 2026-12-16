@@ -38,7 +38,9 @@ pub use version::{
     server_bundle_name, set_desktop_shell, UpdateError, DEFAULT_REPO, MAX_INSTALLER_BYTES,
     SOURCE_REPO,
 };
-pub use integrity::{download_plan, parse_digest};
+pub use integrity::{
+    cached_for_url, download_plan, parse_digest, DigestStore, DIGEST_FETCH_TIMEOUT_MS,
+};
 
 /// 桌面端连接本服务端时要求的最低客户端版本；留空表示仅做版本差异提示不强制拦截。
 /// 出现不兼容的管理协议或接口变更时提高该常量，旧桌面端连接时会被引导先更新或改用浏览器。
@@ -79,6 +81,7 @@ struct Task {
     canceled: bool,
     error: Option<String>,
     filename: String,
+    source_url: String,
     /// 落盘路径；取消或失败后置 None（与 Node 的 `current.path = null` 一致）
     path: Option<String>,
     received: u64,
@@ -433,15 +436,27 @@ impl UpdateManager {
         if expected != actual {
             logging::log(
                 "[Update]",
-                &format!("❌ 更新包 sha256 校验失败（期望 {expected}，实际 {actual}）"),
+                &format!("❌ 更新包 sha256 校验失败（期望 {expected}，实际 {actual}），已清理旧文件"),
             );
+            let _ = std::fs::remove_file(&archive);
+            let mut guard = self.lock();
+            if guard.task.as_ref().is_some_and(|task| !task.active) {
+                guard.task = None;
+            }
             return Err(UpdateError::new(
-                "更新包校验失败（sha256 不匹配），已放弃安装；可删掉该文件后重新下载",
+                "更新包校验失败（sha256 不匹配），已自动清理旧文件并放弃安装，请重新点击「下载并更新」",
             ));
         }
         let exe = selfupdate::current_exe_path()?;
         let outcome = selfupdate::apply(&archive, &exe, ui_dir)?;
-        self.lock().pending_restart = true;
+        let _ = std::fs::remove_file(&archive);
+        {
+            let mut guard = self.lock();
+            guard.pending_restart = true;
+            if guard.task.as_ref().is_some_and(|task| !task.active) {
+                guard.task = None;
+            }
+        }
         logging::log(
             "[Update]",
             &format!(

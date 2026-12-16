@@ -1062,6 +1062,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "get_plugins_scripts_runtime",
+    "method": "GET",
+    "path": "/api/plugins/scripts/runtime",
+    "label": "GET /api/plugins/scripts/runtime",
+    "scope": "plugins",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
     "id": "get_plugins_settings",
     "method": "GET",
     "path": "/api/plugins/settings",
@@ -1139,6 +1148,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "path": "/api/provider-settings",
     "label": "GET /api/provider-settings",
     "scope": "provider-settings",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_ps",
+    "method": "GET",
+    "path": "/api/ps",
+    "label": "GET /api/ps",
+    "scope": "ps",
     "risk": "read",
     "pathParams": []
   },
@@ -1413,6 +1431,20 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "get_session_login_wasm_callback_flow",
+    "method": "GET",
+    "path": "/api/session/login/wasm-callback/{flow}",
+    "label": "GET /api/session/login/wasm-callback/{flow}",
+    "scope": "session",
+    "risk": "read",
+    "pathParams": [
+      {
+        "name": "flow",
+        "catchAll": false
+      }
+    ]
+  },
+  {
     "id": "get_sidebar_layout",
     "method": "GET",
     "path": "/api/sidebar-layout",
@@ -1508,6 +1540,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "path": "/api/system-info",
     "label": "GET /api/system-info",
     "scope": "system-info",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_tags",
+    "method": "GET",
+    "path": "/api/tags",
+    "label": "GET /api/tags",
+    "scope": "tags",
     "risk": "read",
     "pathParams": []
   },
@@ -1736,6 +1777,24 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "path": "/api/usage-schedule",
     "label": "GET /api/usage-schedule",
     "scope": "usage-schedule",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_verification_captcha",
+    "method": "GET",
+    "path": "/api/verification/captcha",
+    "label": "GET /api/verification/captcha",
+    "scope": "verification",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_version",
+    "method": "GET",
+    "path": "/api/version",
+    "label": "GET /api/version",
+    "scope": "version",
     "risk": "read",
     "pathParams": []
   },
@@ -2049,6 +2108,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_chat",
+    "method": "POST",
+    "path": "/api/chat",
+    "label": "POST /api/chat",
+    "scope": "chat",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "post_checkin",
     "method": "POST",
     "path": "/api/checkin",
@@ -2218,6 +2286,20 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "scope": "keys",
     "risk": "write",
     "pathParams": []
+  },
+  {
+    "id": "post_keys_id_clone",
+    "method": "POST",
+    "path": "/api/keys/{id}/clone",
+    "label": "POST /api/keys/{id}/clone",
+    "scope": "keys",
+    "risk": "write",
+    "pathParams": [
+      {
+        "name": "id",
+        "catchAll": false
+      }
+    ]
   },
   {
     "id": "post_keys_id_reset_usage",
@@ -2477,6 +2559,24 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_plugins_scripts_runtime",
+    "method": "POST",
+    "path": "/api/plugins/scripts/runtime",
+    "label": "POST /api/plugins/scripts/runtime",
+    "scope": "plugins",
+    "risk": "cost",
+    "pathParams": []
+  },
+  {
+    "id": "post_plugins_scripts_runtime_test",
+    "method": "POST",
+    "path": "/api/plugins/scripts/runtime/test",
+    "label": "POST /api/plugins/scripts/runtime/test",
+    "scope": "plugins",
+    "risk": "cost",
+    "pathParams": []
+  },
+  {
     "id": "post_plugins_scripts_settings",
     "method": "POST",
     "path": "/api/plugins/scripts/settings",
@@ -2720,6 +2820,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_show",
+    "method": "POST",
+    "path": "/api/show",
+    "label": "POST /api/show",
+    "scope": "show",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "post_stats_requests_ask",
     "method": "POST",
     "path": "/api/stats/requests/ask",
@@ -2866,6 +2975,24 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "method": "POST",
     "path": "/api/task-plugins",
     "label": "POST /api/task-plugins",
+    "scope": "task-plugins",
+    "risk": "cost",
+    "pathParams": []
+  },
+  {
+    "id": "post_task_plugins_captcha_complete",
+    "method": "POST",
+    "path": "/api/task-plugins/captcha/complete",
+    "label": "POST /api/task-plugins/captcha/complete",
+    "scope": "task-plugins",
+    "risk": "cost",
+    "pathParams": []
+  },
+  {
+    "id": "post_task_plugins_captcha_poll",
+    "method": "POST",
+    "path": "/api/task-plugins/captcha/poll",
+    "label": "POST /api/task-plugins/captcha/poll",
     "scope": "task-plugins",
     "risk": "cost",
     "pathParams": []
@@ -3048,6 +3175,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_verification_captcha",
+    "method": "POST",
+    "path": "/api/verification/captcha",
+    "label": "POST /api/verification/captcha",
+    "scope": "verification",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "post_web_search_fetch",
     "method": "POST",
     "path": "/api/web-search/fetch",
@@ -3088,6 +3224,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "method": "PUT",
     "path": "/api/agents/local-direct",
     "label": "PUT /api/agents/local-direct",
+    "scope": "agents",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
+    "id": "put_agents_local_direct_device_name",
+    "method": "PUT",
+    "path": "/api/agents/local-direct/device-name",
+    "label": "PUT /api/agents/local-direct/device-name",
     "scope": "agents",
     "risk": "write",
     "pathParams": []

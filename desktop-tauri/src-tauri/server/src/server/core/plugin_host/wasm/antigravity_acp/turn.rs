@@ -23,6 +23,7 @@ use super::output_guard::{self, AgyLogWatcher, InlineError, TextStreamFilter};
 use super::pool::{self, AgyPool, LiveTurnHandles, PooledProc};
 use super::profile;
 use super::prompt::{self, PreparedRequest, ReplayPlan};
+use super::prompt_guard;
 use super::step_usage;
 
 const TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -74,6 +75,9 @@ pub(super) async fn forward(
             "Antigravity 对话缺少有效模型名",
             "local_precondition",
         ));
+    }
+    if prompt_guard::is_orchestrator_model(&requested_model) {
+        return Err(prompt_guard::orchestrator_refusal_error(&requested_model));
     }
     let requested_effort = params["effort"]
         .as_str()
@@ -422,11 +426,14 @@ async fn run_single_attempt(
         }
 
         let usage_cursor = step_usage::snapshot_cursor(gemini_dir, &proc.session_id);
-        let prompt_rx = spawn_prompt_request(&proc, plan.final_prompt);
+        let mut final_prompt = plan.final_prompt;
+        prompt_guard::leave_out_undecodable(&mut final_prompt);
+        let prompt_rx = spawn_prompt_request(&proc, final_prompt.clone());
         LiveTurnHandles {
             event_rx,
             mcp_call_rx,
             prompt_rx,
+            sent_prompt: final_prompt,
             pending_tools: HashMap::new(),
             usage_cursor,
         }
@@ -568,6 +575,11 @@ async fn run_single_attempt(
                     match res {
                         Ok(Ok(val)) => break Ok(TurnFinish::PromptDone(val)),
                         Ok(Err(rpc_err)) => {
+                            if let Some(refusal) =
+                                prompt_guard::classify_prompt_refusal(&rpc_err, &live.sent_prompt)
+                            {
+                                break Err(TurnFail::Wire(refusal));
+                            }
                             let detail = format!(
                                 "{} {}",
                                 rpc_err.message,
@@ -642,10 +654,9 @@ async fn run_single_attempt(
                             "invalidOutputSeen": text_filter.invalid_output_seen,
                         }));
                         text_filter = TextStreamFilter::new();
-                        live.prompt_rx = spawn_prompt_request(
-                            &proc,
-                            vec![json!({ "type": "text", "text": nudge })],
-                        );
+                        let nudge_parts = vec![json!({ "type": "text", "text": nudge })];
+                        live.sent_prompt = nudge_parts.clone();
+                        live.prompt_rx = spawn_prompt_request(&proc, nudge_parts);
                         idle_deadline = tokio::time::Instant::now() + TURN_IDLE_TIMEOUT;
                         continue;
                     }
@@ -819,13 +830,34 @@ async fn run_single_attempt(
                 TurnFail::Inline(inline) => inline.into_wire_error(log_hint.as_deref()),
             };
             if head_sent {
-                let err_chunk = json!({
-                    "error": {
-                        "message": wire_err.message,
-                        "code": wire_err.code,
-                        "type": "upstream_error"
-                    }
+                let parsed = crate::server::core::plugin_host::errors::control_error(&wire_err);
+                let status = parsed.as_ref().map(|e| e.status_code).unwrap_or(502);
+                let code = parsed
+                    .as_ref()
+                    .and_then(|e| e.code.clone())
+                    .or_else(|| wire_err.code.clone());
+                let mut err_obj = json!({
+                    "message": wire_err.message,
+                    "code": code,
+                    "status": status,
+                    "type": "upstream_error"
                 });
+                if let Some(c) = &code {
+                    err_obj["providerCode"] = json!(c);
+                }
+                if let Some(upstream_code) = parsed.as_ref().and_then(|e| e.upstream_code) {
+                    err_obj["upstreamCode"] = json!(upstream_code);
+                }
+                if let Some(reset_at) = parsed
+                    .as_ref()
+                    .and_then(|e| e.plugin_metadata.as_ref()?.reset_at)
+                {
+                    err_obj["resetAt"] = json!(reset_at);
+                }
+                if let Some(retry_after) = parsed.as_ref().and_then(|e| e.retry_after_secs) {
+                    err_obj["retryAfterSecs"] = json!(retry_after);
+                }
+                let err_chunk = json!({ "error": err_obj });
                 let _ = send_sse_json(sink, &err_chunk).await;
             }
             Err(AttemptError::Fatal(wire_err))
@@ -861,7 +893,9 @@ async fn seed_history(
     conv_ended: Option<&CancellationToken>,
 ) -> Result<(), proto::WireError> {
     for parts in seeds {
-        let mut rx = spawn_prompt_request(proc, parts.clone());
+        let mut sent = parts.clone();
+        prompt_guard::leave_out_undecodable(&mut sent);
+        let mut rx = spawn_prompt_request(proc, sent.clone());
         let mut tick = tokio::time::interval(Duration::from_millis(SEED_CANCEL_EVERY_MS));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // 首次立即进入周期等待，给 agy 收到 prompt 的机会再连续通知 cancel，保留上下文不生成回答。
@@ -890,6 +924,11 @@ async fn seed_history(
                     match res {
                         Ok(Ok(_)) => break,
                         Ok(Err(rpc_err)) => {
+                            if let Some(refusal) =
+                                prompt_guard::classify_prompt_refusal(&rpc_err, &sent)
+                            {
+                                return Err(refusal);
+                            }
                             let lower = rpc_err.message.to_ascii_lowercase();
                             if lower.contains("cancel") || rpc_err.code == -32800 {
                                 break;
