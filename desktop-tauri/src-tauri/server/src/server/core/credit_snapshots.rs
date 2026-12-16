@@ -734,13 +734,15 @@ fn merge_usage(out: &mut BTreeMap<String, AccountDays>, account_id: String, usag
 ///   totalCreditUsed,                      // 区间内全部账号的消耗合计
 ///   firstSnapshotAt,                      // 库里最早一条快照（毫秒）；为 null 表示还没有数据
 ///   accounts: [{
-///     id, label, creditUsed, resets, partial,
+///     id, label, provider?, providerLabel?, creditUsed, resets, partial,
 ///     daily: [{ date, creditUsed, resets, partial }]   // 只列有读数的日子
 ///   }] }
 /// ```
 ///
 /// `accounts` 只列区间内**有消耗或有重置**的账号，按 `creditUsed` 降序。
 /// `label` 取自 `names`（请求报表聚合时留下的账号名快照），没有就用 id。
+/// `provider` / `providerLabel` 不在这里产出：由调用方
+/// `request_stats::credit_report` 按账号表 / 请求明细补齐（与请求报表账号行同一套解析）。
 /// `first_snapshot_at` 由调用方给：读库时是全库最早的一条（与区间无关，前端用它区分
 /// 「还没开始记」和「这段区间没有消耗」）。
 fn build_report(

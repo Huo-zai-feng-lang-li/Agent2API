@@ -648,34 +648,7 @@ impl RequestStats {
         };
         let (daily, cache_totals, entries, has_local_direct) = loaded.unwrap_or_default();
         let mut summary = summarize(daily.as_ref(), &cache_totals, &entries, range, now, custom);
-        if let Some(rows) = summary.get_mut("accounts").and_then(Value::as_array_mut) {
-            let missing: Vec<String> = rows
-                .iter()
-                .filter_map(|row| {
-                    let id = row.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("");
-                    let provider = row.get("provider").and_then(Value::as_str).map(str::trim).unwrap_or("");
-                    (!id.is_empty() && provider.is_empty()).then(|| id.to_string())
-                })
-                .collect();
-            if !missing.is_empty() {
-                let resolved = {
-                    let guard = self.guard();
-                    self.with_conn(&guard, |conn| daily::resolve_account_providers(conn, &missing))
-                }
-                .unwrap_or_default();
-                for row in rows {
-                    let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
-                        continue;
-                    };
-                    if let Some(provider) = resolved.get(id) {
-                        if let Some(obj) = row.as_object_mut() {
-                            obj.insert("provider".to_string(), json!(provider));
-                            obj.insert("providerLabel".to_string(), json!(provider_label(provider)));
-                        }
-                    }
-                }
-            }
-        }
+        self.fill_account_providers(&mut summary);
         let start = summary["startDate"].as_str().unwrap_or("");
         let end = summary["endDate"].as_str().unwrap_or("");
         let overview_requests = summary["overview"]["requests"].as_i64().unwrap_or(0);
@@ -779,6 +752,41 @@ impl RequestStats {
         summary
     }
 
+    /// 给报表 `accounts` 数组里还缺 `provider` 的行补上 `provider` / `providerLabel`。
+    /// 归属解析与请求报表同一套：先查账号表，再按最近一条请求明细兜底（覆盖已删除账号）。
+    fn fill_account_providers(&self, report: &mut Value) {
+        let Some(rows) = report.get_mut("accounts").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let missing: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                let provider = row.get("provider").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                (!id.is_empty() && provider.is_empty()).then(|| id.to_string())
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let resolved = {
+            let guard = self.guard();
+            self.with_conn(&guard, |conn| daily::resolve_account_providers(conn, &missing))
+        }
+        .unwrap_or_default();
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if let Some(provider) = resolved.get(id) {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("provider".to_string(), json!(provider));
+                    obj.insert("providerLabel".to_string(), json!(provider_label(provider)));
+                }
+            }
+        }
+    }
+
     /// 积分报表（`GET /api/stats/credits`）：按账号、按本地自然日给出**实测**的积分
     /// 消耗，数据来自余额快照（`core::credit_snapshots`）。
     ///
@@ -789,7 +797,8 @@ impl RequestStats {
     ///
     /// 账号的展示名取自 `request_daily.account_stats` 里留下的名字快照（与
     /// `report::build_accounts` 同一来源），所以积分报表里的账号名与请求报表对得上；
-    /// 区间内没发过请求的账号拿不到名字，前端回落显示 id。
+    /// 区间内没发过请求的账号拿不到名字，前端回落显示 id。账号行还会补上
+    /// `provider` / `providerLabel`（与请求报表账号行同一套解析），供前端渲染服务商徽章。
     ///
     /// 返回 `None` 只在「快照库不可用」时（路由层给 500）；库里没有快照是正常结果
     /// （`accounts` 为空、`firstSnapshotAt` 为 null），不是错误。
@@ -817,7 +826,9 @@ impl RequestStats {
             })
         };
         let (names, start, end) = bounds.flatten()?;
-        crate::server::core::credit_snapshots::load_report(&names, range, start, end)
+        let mut report = crate::server::core::credit_snapshots::load_report(&names, range, start, end)?;
+        self.fill_account_providers(&mut report);
+        Some(report)
     }
 
     pub fn today_request_count(&self) -> Value {

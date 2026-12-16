@@ -2,6 +2,8 @@
 export type CreditDay = { date: string; creditUsed: number; resets: number; partial: boolean }
 export type CreditAccount = {
   id: string; label: string; creditUsed: number; resets: number; partial: boolean; daily?: CreditDay[]
+  /** 所属提供商 id / 展示名：后端按账号表 / 请求明细解析补齐，前端徽章还会优先匹配当前账号表 */
+  provider?: string; providerLabel?: string
 }
 export type CreditReport = {
   range: string; startDate: string; endDate: string; currency: string; totalCreditUsed: number

@@ -480,6 +480,45 @@ fn usage_summary_accounts_include_provider_for_local_direct_and_legacy_daily_row
     assert!(unknown_row.get("providerLabel").is_none());
 }
 
+#[test]
+fn credit_report_accounts_get_provider_from_account_table_and_request_history() {
+    let (_dir, db, stats) = temp_stats_with_db();
+    let now = crate::server::logging::now_ms();
+
+    // 账号表里仍在的账号：直接取归属
+    db.with_mut(|conn| {
+        conn.execute(
+            "INSERT INTO accounts (id, provider, priority, data) VALUES (?1, ?2, 0, '{}')",
+            rusqlite::params!["acc-credit-live", "antigravity"],
+        )
+    })
+    .unwrap()
+    .unwrap();
+
+    // 已删除账号（账号表无此 id）：按最近一条带 provider 的请求明细兜底
+    let mut deleted = entry("credit-1", now);
+    deleted.provider = Some("antigravity".into());
+    deleted.account_id = "acc-credit-deleted".into();
+    deleted.account_name = "Deleted AG".into();
+    stats.record(deleted);
+
+    let mut report = json!({
+        "accounts": [
+            { "id": "acc-credit-live", "label": "Live", "creditUsed": 30.0 },
+            { "id": "acc-credit-deleted", "label": "Deleted AG", "creditUsed": 12.5 },
+            { "id": "acc-credit-unknown", "label": "acc-credit-unknown", "creditUsed": 1.0 }
+        ]
+    });
+    stats.fill_account_providers(&mut report);
+    let rows = report["accounts"].as_array().unwrap();
+    assert_eq!(rows[0]["provider"], "antigravity");
+    assert_eq!(rows[0]["providerLabel"], "Antigravity");
+    assert_eq!(rows[1]["provider"], "antigravity");
+    assert_eq!(rows[1]["providerLabel"], "Antigravity");
+    assert!(rows[2].get("provider").is_none());
+    assert!(rows[2].get("providerLabel").is_none());
+}
+
 // ─── 模型名的长度上限、日报模型维度的上限 ─────────────────────
 
 /// 与 [`temp_stats`] 相同，但把库句柄一并交出：要直接断言**落库的聚合行**的用例用。

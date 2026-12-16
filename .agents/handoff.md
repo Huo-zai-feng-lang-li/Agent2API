@@ -7,6 +7,11 @@
 
 ## 0. 当前接续状态
 
+- **积分消耗表显示服务商徽章（2026-12-16，工作区未发布）**：
+  - 现象：报表页「Top 账号」每行有提供商徽章，下方「积分消耗」表只有账号名。
+  - 原因：`credit-panel.tsx` 的 `CreditRow` 没渲染 `ProviderBadge`（此前它只是 `report-page.tsx` 的私有函数）；`/api/stats/credits` 的账号行也缺 `provider / providerLabel`。
+  - 改动：`ProviderBadge`（含 `inferLocalDirectProvider` 与窗口窄类型）抽到 `ui-islands/src/islands/report/provider-badge.tsx`，`report-page.tsx` 改为引用；`credit-panel.tsx` 账号名后渲染徽章；`credit-data.ts` 的 `CreditAccount` 加可选 `provider / providerLabel`；后端 `request_stats.rs` 抽出 `fill_account_providers`，`usage_summary` 与 `credit_report` 共用（`credit_snapshots.rs` 响应文档注明由调用方补齐）。
+  - 验证：`ui-islands` typecheck + build 通过（`ui/islands/ui.js` 已重建）；`cargo check -p agent2api-server --lib` 通过；新增 `credit_report_accounts_get_provider_from_account_table_and_request_history` 通过，`credit_snapshots` 33 passed、`request_stats::tests` 27 passed。
 - **积分消耗报表空态修复（2026-12-15，随 v3.6.30 发布）**：
   - 取证：报表只认 CodeArts 的 `wallets[].creditUsed`；WorkBuddy / DuMate / OfficeAce 等只回剩余余额，`extract_wallets` 拿不到快照，所以这张卡永远空。真实库里只有 4 个 `codearts-account-*` 有快照且 `credit_used` 恒 0；而账号页「今日消耗」（`daily_credit_burn`，余额下降口径）同一天是有数的（DuMate 50 份样本 1535.99→533.55）。
   - 改动：`daily_credit_burn` 在余额读数变化时把当日结论（used/resets/samples）upsert 进报表的按天表 `account_credit_daily`（只对「没有 creditUsed」的账号写，CodeArts 仍由 `credit_snapshots` 的原钱包口径汇总，不双写）；`credit_snapshots::usage_by_day` 改为「按天表优先、含今天，明细只补按天表没有的 (账号, 日)」；`firstSnapshotAt` 取「明细最早」与「按天表最早」更早者；空态文案改为「没有测到积分消耗（余额读数有变化才算得出，充值或重置的那一段不计）」并补 en/ja/ko/pt-BR/zh-Hant 词典与合并产物。

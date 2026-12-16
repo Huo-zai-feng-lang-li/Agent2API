@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
-import { Badge, Empty, SegmentedControl, type SegmentedControlOption, PageHeader, PageTitle, PageDescription } from '@ui'
+import { Empty, SegmentedControl, type SegmentedControlOption, PageHeader, PageTitle, PageDescription } from '@ui'
 import { updateCachedDisplay } from './model-pricing'
 import {
   RANGES, DEFAULT_RANGE, RANGE_KEY, RANGE_LABEL, RANGE_OPTION_LABEL,
@@ -20,6 +20,7 @@ import { applyReportMerge, readMergeRules, saveMergeRules, type MergeRules } fro
 import { SourceStatsPanel } from './report/source-stats'
 import { ReportDailyTrend } from './report/daily-trend-panel'
 import { CreditPanel, type CreditReport } from './report/credit-panel'
+import { ProviderBadge } from './report/provider-badge'
 import { DateRangeFields } from './date-range-fields'
 import { updateCustomRange } from '../../../ui-shared/date-range'
 import { PageAutoRefresh, pageRefreshStore, usePageAutoRefresh } from './page-auto-refresh'
@@ -39,9 +40,6 @@ type StatsBridge = {
   getStatsCredits?(range: string, dates?: CustomRange): Promise<CreditReport | null | undefined>
 }
 
-/** 账号行徽章要读的那点账号信息（wbApp 状态里的一条） */
-type AccountLike = { id?: string; provider?: string; edition?: string; editionLabel?: string }
-
 /**
  * window 上由其它脚本 / 其它岛挂载的共享桥。
  *
@@ -54,13 +52,9 @@ type SharedWindow = {
   wbApp?: {
     /** 本页只在「用户正看着报表页」时轮询 */
     readonly currentPage?: string
-    /** 主状态（账号表）：排行卡里的提供商徽章按账号 id 现查归属 */
-    getState?: () => { accounts?: { accounts?: AccountLike[] } } | null
   }
   /** 提供商展示名目录（labelOf：后端 label → 目录 → 原样回显 id） */
   wbProviders?: { labelOf?: (provider: string) => string }
-  /** 账号展示模型（editionSuffix：国际版 / 国内版的判定，与账号页同一处口径） */
-  wbAccountsModel?: { editionSuffix?: (account: AccountLike) => string }
 }
 
 function shared(): SharedWindow {
@@ -143,50 +137,6 @@ function placeholder(text: string, className = 'empty') {
 /** 面板头上的小问号：内容由 desktop-tooltip.tsx 增强（见 TIP_* 的说明），这里只留空壳 */
 function TipQ({ text }: { text: string }) {
   return <span className='tip-q' data-tip={text} />
-}
-
-/**
- * 从本机直连虚拟账号 ID（`local-direct:<provider>:<identity>`）提取提供商 ID，
- * 兜底旧版后端未返回 `provider` 字段的情况。
- */
-function inferLocalDirectProvider(accountId: string): string {
-  if (!accountId.startsWith('local-direct:')) return ''
-  const seg = accountId.slice('local-direct:'.length).split(':')[0]?.trim() || ''
-  return seg && seg.toLowerCase() !== 'unknown' ? seg : ''
-}
-
-/**
- * 账号行的提供商徽章：与账号页「提供商」列**同一枚**（`pbadge p-<provider>`，配色按
- * provider id 生成，带 edition 的家把「国际版 / 国内版」拼在同一枚里，判定走
- * wbAccountsModel.editionSuffix）。
- *
- * 优先匹配当前账号表（保留国内版 / 国际版等账号级后缀），未命中时（本机直连 Antigravity、
- * 插件停用隐藏账号、已删除账号或首屏账号表未到达）回退到后端返回的 provider / providerLabel
- * 与 `local-direct:<provider>:` 前缀；仅对真正没有归属的「未知账号」省略徽章。
- */
-function ProviderBadge({ accountId, provider: rowProvider, providerLabel: rowProviderLabel }: {
-  accountId: string
-  provider?: string
-  providerLabel?: string
-}) {
-  const account = accountId
-    ? (shared().wbApp?.getState?.()?.accounts?.accounts || []).find(item => item?.id === accountId)
-    : undefined
-  const provider = (typeof account?.provider === 'string' && account.provider.trim())
-    || (typeof rowProvider === 'string' && rowProvider.trim())
-    || inferLocalDirectProvider(accountId)
-  if (!provider) return null
-  const catalogLabel = shared().wbProviders?.labelOf?.(provider) || ''
-  const rawLabel = (catalogLabel && catalogLabel !== provider ? catalogLabel : '')
-    || (typeof rowProviderLabel === 'string' ? rowProviderLabel.trim() : '')
-    || catalogLabel
-    || provider
-  const suffix = (account && shared().wbAccountsModel?.editionSuffix?.(account)) || ''
-  const displayLabel = t(rawLabel)
-  const text = suffix && !rawLabel.includes(suffix) && !displayLabel.includes(suffix)
-    ? `${displayLabel} ${suffix}`
-    : displayLabel
-  return <Badge variant='outline' shape='tag' className={`pbadge p-${provider}`} title={t('提供商：{text}', { text })}>{text}</Badge>
 }
 
 function applyAutoRefresh(task: IntervalTask | null): void {

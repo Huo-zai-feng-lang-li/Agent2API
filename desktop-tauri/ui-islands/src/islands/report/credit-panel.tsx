@@ -3,6 +3,7 @@ import { Badge, Card, CardContent, CardHeader, CardTitle, Empty, Meter, Segmente
 import { t } from '../../i18n'
 import { dateTick } from './chart-data'
 import { CreditDailyChart } from './credit-daily-chart'
+import { ProviderBadge } from './provider-badge'
 import { creditAccountShortLabel, creditByDay, creditDayStats, formatCredit, type CreditAccount, type CreditReport } from './credit-data'
 
 export type { CreditReport } from './credit-data'
@@ -20,6 +21,7 @@ function CreditRow({ row, index, max, total, selected, onSelect }: {
     <span className='report-rank-order'>{String(index + 1).padStart(2, '0')}</span>
     <span className='report-rank-name'>
       <span title={row.label}>{creditAccountShortLabel(row.label, row.id)}</span>
+      <ProviderBadge accountId={row.id} provider={row.provider} providerLabel={row.providerLabel} />
       {row.resets > 0 && <Badge variant='warning' shape='tag' className='report-credit-flag'
         title={t('期间有 {n} 次已用额度回落（套餐到期或额度被重置），读数比实际略低', { n: row.resets })}>{t('偏低')}</Badge>}
       {row.partial && <Badge variant='outline' shape='tag' className='report-credit-flag'
