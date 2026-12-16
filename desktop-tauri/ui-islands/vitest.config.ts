@@ -13,6 +13,8 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    // 真实设置页懒加载用例需加载多份大分片，Windows/CI 慢机上会超过默认 5 秒
+    testTimeout: 30000,
     restoreMocks: true,
     clearMocks: true,
   },
