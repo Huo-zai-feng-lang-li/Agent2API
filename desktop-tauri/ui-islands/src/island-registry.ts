@@ -15,7 +15,7 @@
  *    - `request-clear-modal`（`wbRequestClearModal`）
  *    - `zcode-plans-modal`（`wbZcodePlans`）
  *    - `update-panel`（`wbUpdatePanel`，进入设置页或收到更新检查时加载）
- * 3. **17 个业务页面岛**（按 `data-page` 路由登记动态 `import()`）：
+ * 3. **18 个业务页面岛**（按 `data-page` 路由登记动态 `import()`）：
  *    首次切入该页时才下载独立分片并挂载，重复切换直接复用；其中 `overview`
  *    报表页引用的 `recharts` 图表库也被独立拆出，非报表首屏完全不下载。
  */
@@ -175,11 +175,12 @@ registerPagePanelBridge('agent', 'wbAgentPanel', ['load'])
 registerPagePanelBridge('proxies', 'wbProxiesPanel', ['activate', 'load'])
 registerPagePanelBridge('keys', 'wbKeysPanel', ['load'])
 
-// ─── 17 个业务页面按需路由表 ─────────────────────────────────
+// ─── 18 个业务页面按需路由表 ─────────────────────────────────
 registerPageLoader('overview', () => import('./islands/report-page'))
 registerPageLoader('accounts', () => import('./islands/accounts-page'))
 registerPageLoader('gateway', () => import('./islands/models-page'))
 registerPageLoader('routing', () => import('./islands/routing-page'))
+registerPageLoader('security', () => import('./islands/security-page'))
 registerPageLoader('agent', () => import('./islands/agent-page'))
 registerPageLoader('tools', () => import('./islands/tools-page'))
 registerPageLoader('assistant', () => import('./islands/assistant-page'))
