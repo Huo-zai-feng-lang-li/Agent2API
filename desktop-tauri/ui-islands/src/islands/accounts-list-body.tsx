@@ -1,10 +1,13 @@
 import * as React from 'react'
-import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { TableBody, TableCell, TableRow } from '@ui'
-import { providerOf, type AccountGroup } from './accounts-domain'
+import { providerOf, supportsUsage, type AccountGroup } from './accounts-domain'
 import { GroupBandRow } from './accounts-panels'
 import type { AccountRecord } from './accounts-shared'
-import { getStore, patch } from './accounts-store'
+import { getStore, setVisibleUsageIds } from './accounts-store'
+import { usageEntryOf } from './accounts-usage-cache'
+import { groupWindows, usageWindows } from './accounts-usage-windows-data'
+import { splitUsageRows } from './accounts-usage-folds-data'
 import { syncBalancesSnapshot } from './accounts-usage'
 import { AccountsLoadMoreSkeleton, type SkeletonColumn } from './accounts-loading-skeleton'
 
@@ -29,6 +32,53 @@ export type AccountsBodyProps = {
 
 type Item = { key: string; group: AccountGroup; account?: AccountRecord; rank?: number }
 type VisibleItem = { key: string | number | bigint; index: number; start: number; end: number; size: number }
+
+/**
+ * 未测量行的估算高度。数值按当前表格样式实测（page-accounts-table.css /
+ * accounts-usage-windows.css）：单行账号 52px、分组条 33px；带窗口读数的余额格
+ * 外层固定 72.5px，每行窗口 +29.34px，分组名 +19.12px。
+ * 旧值 96/52 是卡片行时代的，与表格行最多差 70px；虚拟列表会在滚动中把估计值
+ * 逐行修回真实高度（并补偿 scrollTop），这就是滚动/展开时抖动的来源。
+ */
+const GROUP_BAND_HEIGHT = 33
+const PLAIN_ROW_HEIGHT = 52
+const USAGE_CHROME_HEIGHT = 72.5
+const USAGE_WINDOW_LINE_HEIGHT = 29.34
+const USAGE_GROUP_NAME_HEIGHT = 19.12
+
+function usageReadingOf(account: AccountRecord): Record<string, unknown> | null {
+  const entry = usageEntryOf(account)
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+  const lastUsage = (entry as { lastUsage?: unknown }).lastUsage
+  return lastUsage && typeof lastUsage === 'object' && !Array.isArray(lastUsage)
+    ? lastUsage as Record<string, unknown>
+    : entry as Record<string, unknown>
+}
+
+/** 只用于未挂载行的起算位置；真实高度由 ResizeObserver 量回。 */
+function estimateAccountRowHeight(account: AccountRecord): number {
+  if (!supportsUsage(account)) return PLAIN_ROW_HEIGHT
+  const reading = usageReadingOf(account)
+  if (!reading) return PLAIN_ROW_HEIGHT
+  const rows = usageWindows(reading)
+  if (!rows.length) return PLAIN_ROW_HEIGHT
+  const split = splitUsageRows(rows)
+  const visible = rows.filter(row => !split.hiddenIds.has(row.id))
+  if (!visible.length) return PLAIN_ROW_HEIGHT
+  const groups = groupWindows(visible)
+  const grouped = visible.some(row => row.group)
+  let lines = visible.length
+  let extra = split.folds.length * USAGE_WINDOW_LINE_HEIGHT
+  if (grouped) {
+    const columns = Math.min(2, groups.length)
+    lines = 0
+    for (let start = 0; start < groups.length; start += columns) {
+      lines += Math.max(...groups.slice(start, start + columns).map(group => group.rows.length))
+    }
+    if (groups.some(group => group.name)) extra += USAGE_GROUP_NAME_HEIGHT
+  }
+  return USAGE_CHROME_HEIGHT + lines * USAGE_WINDOW_LINE_HEIGHT + extra
+}
 
 export function AccountsListBody(props: AccountsBodyProps) {
   const { groups, accounts, collapsed, columns, columnDefs, detailErrorIds, continuous, loading = false, total, scrollRef, loadMore, renderRow, groupLocked, groupLockTitle, showDailyBurn, onOpenGroupOrder } = props
@@ -56,16 +106,30 @@ export function AccountsListBody(props: AccountsBodyProps) {
     })))]
   }), [groups, byProvider, collapsed, ranks])
   const virtual = continuous && total > 50
+  const estimates = React.useMemo(
+    () => items.map(item => item.account ? estimateAccountRowHeight(item.account) : GROUP_BAND_HEIGHT),
+    [items],
+  )
+  const getItemKey = React.useCallback((index: number) => items[index]?.key ?? index, [items])
+  const estimateSize = React.useCallback((index: number) => estimates[index] ?? GROUP_BAND_HEIGHT, [estimates])
+  const measureRow = React.useCallback((element: Element) => element.getBoundingClientRect().height, [])
+  // 滚动容器在父组件（accounts-page）里，首次 layout effect 时它的 ref 还没挂上：
+  // 只靠 useVirtualizer 挂载那次 _willUpdate 会拿到 null、一直不绑定滚动元素，
+  // 列表渲染成全高占位且不响应滚动。等 ref 挂好后补一次渲染（值相同则自动跳过）。
+  const [scrollHost, setScrollHost] = React.useState<HTMLDivElement | null>(null)
+  React.useEffect(() => {
+    if (scrollHost !== scrollRef.current) setScrollHost(scrollRef.current)
+  })
   const [headerHeight, setHeaderHeight] = React.useState(32)
   React.useLayoutEffect(() => {
-    const header = scrollRef.current?.querySelector('thead')
+    const header = scrollHost?.querySelector('thead')
     if (!header) return
     const resize = () => setHeaderHeight(header.getBoundingClientRect().height)
     resize()
     const observer = new ResizeObserver(resize)
     observer.observe(header)
     return () => observer.disconnect()
-  }, [virtual, scrollRef])
+  }, [virtual, scrollHost])
   const [focusedKey, setFocusedKey] = React.useState<string | null>(null)
   React.useEffect(() => {
     const host = scrollRef.current
@@ -112,20 +176,21 @@ export function AccountsListBody(props: AccountsBodyProps) {
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [scrollRef])
+  const rangeExtractor = React.useCallback((range: Range) => {
+    const focused = focusedKey ? items.findIndex(item => item.key === focusedKey) : -1
+    let heading = range.startIndex
+    while (heading > 0 && items[heading]?.account) heading--
+    const indexes = defaultRangeExtractor(range)
+    const dragged = draggedKey ? items.findIndex(item => item.key === draggedKey) : -1
+    return [...new Set([...indexes, heading, ...(focused < 0 ? [] : [focused]), ...(dragged < 0 ? [] : [dragged])])].sort((left, right) => left - right)
+  }, [items, focusedKey, draggedKey])
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
     count: items.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: index => items[index]?.account ? 96 : 52,
-    getItemKey: index => items[index]?.key || index,
-    rangeExtractor: range => {
-      const focused = focusedKey ? items.findIndex(item => item.key === focusedKey) : -1
-      let heading = range.startIndex
-      while (heading > 0 && items[heading]?.account) heading--
-      const indexes = defaultRangeExtractor(range)
-      const dragged = draggedKey ? items.findIndex(item => item.key === draggedKey) : -1
-      return [...new Set([...indexes, heading, ...(focused < 0 ? [] : [focused]), ...(dragged < 0 ? [] : [dragged])])].sort((left, right) => left - right)
-    },
-    measureElement: element => element.getBoundingClientRect().height,
+    estimateSize,
+    getItemKey,
+    rangeExtractor,
+    measureElement: measureRow,
     overscan: 6,
     scrollMargin: headerHeight,
     scrollPaddingStart: headerHeight,
@@ -134,10 +199,6 @@ export function AccountsListBody(props: AccountsBodyProps) {
   const visible: VisibleItem[] = virtual ? virtualizer.getVirtualItems() : items.map((item, index) => ({ key: item.key, index, start: 0, end: 0, size: 0 }))
   const headings = React.useMemo(() => new Map(items.flatMap((item, index) => !item.account ? [[item.group.provider, index] as const] : [])), [items])
   const last = visible.at(-1)
-  React.useEffect(() => {
-    if (!virtual) return
-    virtualizer.measure()
-  }, [groups.map(group => group.provider).join('|'), collapsed, columns])
   React.useEffect(() => {
     if (!loading && continuous && accounts.length < total && (!virtual || !last || last.index >= items.length - 12)) void loadMore()
   }, [loading, continuous, accounts.length, total, virtual, last?.index, items.length, loadMore])
@@ -148,7 +209,7 @@ export function AccountsListBody(props: AccountsBodyProps) {
       if (row?.account) ids.push(row.account.id)
     }
     if (JSON.stringify(ids) !== JSON.stringify(getStore().visibleUsageIds)) {
-      patch({ visibleUsageIds: ids })
+      setVisibleUsageIds(ids)
       const timer = window.setTimeout(() => { void syncBalancesSnapshot() }, 150)
       return () => window.clearTimeout(timer)
     }

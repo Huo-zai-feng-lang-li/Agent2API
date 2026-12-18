@@ -7,6 +7,10 @@
 
 ## 0. 当前接续状态
 
+- **账号列表展开/滚动抖动修复（2026-12-18，工作区未发布）**：
+  - 取证：`accounts-list-body.tsx` 的 `estimateSize` 写死 96/52（旧卡片高度），实测表行高为分组条 33px、账号行 52.08px（无读数）/101.84（1 窗口）/131.19（2 窗口）/160.53（3 窗口）/150.31（双列分组）；`collapsed/groups/columns` 变化的 `useEffect` 调用 `virtualizer.measure()` 清空全部 `itemSizeCache`，且滚动时每次可见 key 变化都 `patch({visibleUsageIds})` 触发整页重渲染。Chromium 复现：展开分组 `scrollTop` 跳 2061→1734、`scrollHeight` 8060→10714→10450；滚动条拖到 4000 时 `scrollTop` 被改写 4000→3693→3649。
+  - 改动：删除 `measure()` 调用；估算高度改为 33px 分组条 + 按用量窗口/分组形态估算账号行（`estimateAccountRowHeight`）；新增 `setVisibleUsageIds` 静默更新（不 bump version）；稳定虚拟器回调；补 `scrollHost` 挂载后补渲染以绑定父组件滚动容器并重测 `thead`。重建 `desktop-tauri/ui/islands/` 产物。
+  - 验证：同页复现三种场景（跳转/平滑滚/收起展开）行 top 偏差 0、`scrollTop` 不再被改写、`scrollHeight` 稳定；`npm run typecheck`、`vitest run`（44 passed）、`npm run build` 通过。详见 `.agents/plan-账号列表滚动抖动.md`。
 - **积分消耗表显示服务商徽章（2026-12-16，工作区未发布）**：
   - 现象：报表页「Top 账号」每行有提供商徽章，下方「积分消耗」表只有账号名。
   - 原因：`credit-panel.tsx` 的 `CreditRow` 没渲染 `ProviderBadge`（此前它只是 `report-page.tsx` 的私有函数）；`/api/stats/credits` 的账号行也缺 `provider / providerLabel`。

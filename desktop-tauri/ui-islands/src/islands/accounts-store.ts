@@ -215,6 +215,15 @@ export function getStore(): AccountsStore {
   return store
 }
 
+/**
+ * 只更新当前虚拟列表可见的账号 id，不 bump version、不通知订阅者。
+ * 该字段只有命令式逻辑读取（余额快照范围 / 详情失效），不参与任何渲染；
+ * 滚动时每跨过一个行边界都走 patch() 会让整页同步重渲染一次，滚动因此掉帧。
+ */
+export function setVisibleUsageIds(ids: readonly string[]): void {
+  store.visibleUsageIds = ids
+}
+
 export function patch(partial: Partial<AccountsStore>): void {
   store = { ...store, ...partial, version: store.version + 1 }
   listeners.forEach(listener => listener())
