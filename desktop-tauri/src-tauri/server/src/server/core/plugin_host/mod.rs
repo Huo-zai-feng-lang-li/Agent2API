@@ -93,6 +93,7 @@ pub use install::{
 };
 pub use pack_view::{provider_icons, provider_icons_with_rev};
 pub use registry::{install as install_provider, installed_ids, lookup, lookup_ready, remove, clear};
+pub(crate) use registry::is_switching;
 pub use registry::{serves as serves_provider};
 pub use rpc::{HostOptions, RpcAdapter};
 pub(crate) use rpc_cache::meta as model_catalog_meta;

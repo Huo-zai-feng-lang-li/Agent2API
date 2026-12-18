@@ -92,7 +92,7 @@ pub async fn lookup_ready(id: &str) -> Result<Option<Arc<dyn ProviderAdapter>>, 
     Ok(acquire(id).await?.map(|adapter| Arc::new(adapter) as Arc<dyn ProviderAdapter>))
 }
 
-pub(super) fn is_switching(id: &str) -> bool {
+pub(crate) fn is_switching(id: &str) -> bool {
     table().lock().unwrap_or_else(|error| error.into_inner()).switching.contains(id)
 }
 
