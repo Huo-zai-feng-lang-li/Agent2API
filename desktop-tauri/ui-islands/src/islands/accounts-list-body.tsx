@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { TableBody, TableCell, TableRow } from '@ui'
-import { providerOf, supportsUsage, type AccountGroup } from './accounts-domain'
+import { providerOf, supportsCreditDetail, supportsUsage, type AccountGroup } from './accounts-domain'
 import { GroupBandRow } from './accounts-panels'
 import type { AccountRecord } from './accounts-shared'
 import { getStore, setVisibleUsageIds } from './accounts-store'
@@ -35,16 +35,31 @@ type VisibleItem = { key: string | number | bigint; index: number; start: number
 
 /**
  * 未测量行的估算高度。数值按当前表格样式实测（page-accounts-table.css /
- * accounts-usage-windows.css）：单行账号 52px、分组条 33px；带窗口读数的余额格
- * 外层固定 72.5px，每行窗口 +29.34px，分组名 +19.12px。
- * 旧值 96/52 是卡片行时代的，与表格行最多差 70px；虚拟列表会在滚动中把估计值
- * 逐行修回真实高度（并补偿 scrollTop），这就是滚动/展开时抖动的来源。
+ * accounts-usage-windows.css）：单行账号 52.078125px、分组条 33px。
+ * 余额格按真实 CSS 盒模型拆开：固定外框 63.5px（td 内边距边框 15 + 顶部状态行
+ * 15.5 + 间距 7 + 底部 4+22）；网格外边框 2px、每组上下内边距 14px、组名
+ * 19.125px（13.125 行高 + 6 下间距）、窗口项 22.34375px、项间距 7px、
+ * 溢出分组行顶部边框 1px；折叠行 24.171875px；“+N”胶囊 19px + 间距 7px；
+ * 积分明细按钮 5+30px。旧公式漏算多分组行、积分明细、折叠行与“+N”，
+ * 向上滚动挂载上方新行时估算差会直接变成可见跳动。
  */
 const GROUP_BAND_HEIGHT = 33
-const PLAIN_ROW_HEIGHT = 52
-const USAGE_CHROME_HEIGHT = 72.5
-const USAGE_WINDOW_LINE_HEIGHT = 29.34
-const USAGE_GROUP_NAME_HEIGHT = 19.12
+const PLAIN_ROW_HEIGHT = 52.078125
+const PLAIN_ACTIVE_ROW_HEIGHT = 70
+const USAGE_FRAME_HEIGHT = 63.5
+const USAGE_TOP_HEIGHT = 15.5
+const USAGE_TOP_BADGE_HEIGHT = 19
+const USAGE_TOP_RESET_HEIGHT = 19.5
+const USAGE_GRID_BORDER_HEIGHT = 2
+const USAGE_GROUP_PADDING_Y = 14
+const USAGE_GROUP_NAME_HEIGHT = 19.125
+const USAGE_WINDOW_HEIGHT = 22.34375
+const USAGE_WINDOW_GAP = 7
+const USAGE_OVERFLOW_BORDER_HEIGHT = 1
+const USAGE_MORE_HEIGHT = 19
+const USAGE_FOLD_HEIGHT = 24.171875
+const USAGE_CREDIT_HEIGHT = 35
+const USAGE_CHILD_LINE_HEIGHT = 20.15
 
 function usageReadingOf(account: AccountRecord): Record<string, unknown> | null {
   const entry = usageEntryOf(account)
@@ -55,33 +70,109 @@ function usageReadingOf(account: AccountRecord): Record<string, unknown> | null 
     : entry as Record<string, unknown>
 }
 
+function hasObjectItem(value: unknown): boolean {
+  return Array.isArray(value) && value.some(item => item && typeof item === 'object' && !Array.isArray(item))
+}
+
+function hasCreditDetail(account: AccountRecord, reading: Record<string, unknown>): boolean {
+  if (!supportsCreditDetail(account)) return false
+  return hasObjectItem(reading.credits) || hasObjectItem(reading.packages)
+}
+
+function hasPendingPlan(reading: Record<string, unknown>): boolean {
+  if (!Array.isArray(reading.plans)) return false
+  return reading.plans.some(item => item && typeof item === 'object'
+    && String((item as Record<string, unknown>).state || '') === 'pending')
+}
+
+function hasLocalActiveClients(account: AccountRecord): boolean {
+  return Array.isArray(account.localActiveClients)
+    && account.localActiveClients.some(item => Boolean(String(item || '').trim()))
+}
+
+function usageTopHeight(account: AccountRecord, reading: Record<string, unknown>, rows: ReturnType<typeof usageWindows>, now: number): number {
+  const lowWithReset = rows.some(row => {
+    if (row.aside || row.unlimited) return false
+    const low = row.percent !== null ? row.percent < 20 : row.remaining !== null && row.remaining <= 0
+    if (!low) return false
+    return (row.resetsAt !== null && row.resetsAt > now)
+      || (row.constrainedByModel && row.modelResetsAt !== null && row.modelResetsAt > now)
+  })
+  if (lowWithReset) return USAGE_TOP_RESET_HEIGHT
+  const subscription = reading.subscription && typeof reading.subscription === 'object' && !Array.isArray(reading.subscription)
+    ? reading.subscription as Record<string, unknown>
+    : null
+  const planName = typeof subscription?.planName === 'string' ? subscription.planName.trim() : ''
+  return planName || hasLocalActiveClients(account) ? USAGE_TOP_BADGE_HEIGHT : USAGE_TOP_HEIGHT
+}
+
+function usageGroupCellHeight(rows: number, hasName: boolean): number {
+  return USAGE_GROUP_PADDING_Y
+    + (hasName ? USAGE_GROUP_NAME_HEIGHT : 0)
+    + rows * USAGE_WINDOW_HEIGHT
+    + Math.max(0, rows - 1) * USAGE_WINDOW_GAP
+}
+
+function usageGridHeight(visible: ReturnType<typeof usageWindows>, groups: ReturnType<typeof groupWindows>, grouped: boolean, hasMore: boolean): number {
+  if (!grouped) {
+    const rowCount = visible.length
+    const rowsHeight = rowCount * USAGE_WINDOW_HEIGHT + Math.max(0, rowCount - 1) * USAGE_WINDOW_GAP
+    const moreHeight = hasMore ? USAGE_WINDOW_GAP + USAGE_MORE_HEIGHT : 0
+    return USAGE_GRID_BORDER_HEIGHT + USAGE_GROUP_PADDING_Y + rowsHeight + moreHeight
+  }
+  const columns = Math.min(2, groups.length)
+  let height = USAGE_GRID_BORDER_HEIGHT
+  for (let start = 0; start < groups.length; start += columns) {
+    if (start > 0) height += USAGE_OVERFLOW_BORDER_HEIGHT
+    let rowHeight = 0
+    for (const group of groups.slice(start, start + columns)) {
+      rowHeight = Math.max(rowHeight, usageGroupCellHeight(group.rows.length, Boolean(group.name)))
+    }
+    height += rowHeight
+  }
+  return height
+}
+
 /** 只用于未挂载行的起算位置；真实高度由 ResizeObserver 量回。 */
 function estimateAccountRowHeight(account: AccountRecord): number {
   if (!supportsUsage(account)) return PLAIN_ROW_HEIGHT
+  const plainHeight = hasLocalActiveClients(account) ? PLAIN_ACTIVE_ROW_HEIGHT : PLAIN_ROW_HEIGHT
   const reading = usageReadingOf(account)
-  if (!reading) return PLAIN_ROW_HEIGHT
-  const rows = usageWindows(reading)
-  if (!rows.length) return PLAIN_ROW_HEIGHT
+  if (!reading) return plainHeight
+  const now = Date.now()
+  const rows = usageWindows(reading, now)
+  if (!rows.length) return plainHeight
   const split = splitUsageRows(rows)
   const visible = rows.filter(row => !split.hiddenIds.has(row.id))
-  if (!visible.length) return PLAIN_ROW_HEIGHT
+  if (!visible.length) return plainHeight
   const groups = groupWindows(visible)
   const grouped = visible.some(row => row.group)
-  let lines = visible.length
-  let extra = split.folds.length * USAGE_WINDOW_LINE_HEIGHT
-  if (grouped) {
-    const columns = Math.min(2, groups.length)
-    lines = 0
-    for (let start = 0; start < groups.length; start += columns) {
-      lines += Math.max(...groups.slice(start, start + columns).map(group => group.rows.length))
-    }
-    if (groups.some(group => group.name)) extra += USAGE_GROUP_NAME_HEIGHT
-  }
-  return USAGE_CHROME_HEIGHT + lines * USAGE_WINDOW_LINE_HEIGHT + extra
+  const grid = usageGridHeight(visible, groups, grouped, !grouped && split.hiddenPrimary.length > 0)
+  let height = USAGE_FRAME_HEIGHT
+    + (usageTopHeight(account, reading, rows, now) - USAGE_TOP_HEIGHT)
+    + grid
+    + split.folds.length * USAGE_FOLD_HEIGHT
+  if (hasCreditDetail(account, reading)) height += USAGE_CREDIT_HEIGHT
+  if (hasPendingPlan(reading)) height += USAGE_CHILD_LINE_HEIGHT
+  return Math.max(PLAIN_ROW_HEIGHT, height)
+}
+
+function useNarrowViewport(): boolean {
+  const query = '(max-width: 767px)'
+  const [narrow, setNarrow] = React.useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)
+  React.useEffect(() => {
+    const media = window.matchMedia(query)
+    const update = () => setNarrow(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  return narrow
 }
 
 export function AccountsListBody(props: AccountsBodyProps) {
   const { groups, accounts, collapsed, columns, columnDefs, detailErrorIds, continuous, loading = false, total, scrollRef, loadMore, renderRow, groupLocked, groupLockTitle, showDailyBurn, onOpenGroupOrder } = props
+  const narrowViewport = useNarrowViewport()
   const { byProvider, loadingByProvider } = React.useMemo(() => {
     const map = new Map<string, AccountRecord[]>()
     const pending = new Map<string, number>()
@@ -105,7 +196,9 @@ export function AccountsListBody(props: AccountsBodyProps) {
       key: account.id, group, account, rank: ranks.get(account.id) || 1,
     })))]
   }), [groups, byProvider, collapsed, ranks])
-  const virtual = continuous && total > 50
+  // 窄屏表格会切成卡片布局，行高由列项换行决定且带 margin，无法用桌面公式估算；
+  // 虚拟化在卡片布局下会让占位高度和真实行高脱节，直接整表渲染交给浏览器滚动。
+  const virtual = continuous && total > 50 && !narrowViewport
   const estimates = React.useMemo(
     () => items.map(item => item.account ? estimateAccountRowHeight(item.account) : GROUP_BAND_HEIGHT),
     [items],
@@ -113,6 +206,13 @@ export function AccountsListBody(props: AccountsBodyProps) {
   const getItemKey = React.useCallback((index: number) => items[index]?.key ?? index, [items])
   const estimateSize = React.useCallback((index: number) => estimates[index] ?? GROUP_BAND_HEIGHT, [estimates])
   const measureRow = React.useCallback((element: Element) => element.getBoundingClientRect().height, [])
+  const [headerHeight, setHeaderHeight] = React.useState(32)
+  // 吸顶表头会盖住滚动视口顶部 headerHeight 的区域；落在表头后方的整行仍然
+  // 算“视口上方”，高度变化时补偿 scrollTop，避免它把下方可见内容整体推走。
+  const shouldAdjustRowResize = React.useCallback((item: { start: number; size: number }, _delta: number, instance: { scrollOffset: number | null }) => {
+    const offset = instance.scrollOffset ?? 0
+    return item.start + item.size <= offset + headerHeight + 0.01
+  }, [headerHeight])
   // 滚动容器在父组件（accounts-page）里，首次 layout effect 时它的 ref 还没挂上：
   // 只靠 useVirtualizer 挂载那次 _willUpdate 会拿到 null、一直不绑定滚动元素，
   // 列表渲染成全高占位且不响应滚动。等 ref 挂好后补一次渲染（值相同则自动跳过）。
@@ -120,7 +220,6 @@ export function AccountsListBody(props: AccountsBodyProps) {
   React.useEffect(() => {
     if (scrollHost !== scrollRef.current) setScrollHost(scrollRef.current)
   })
-  const [headerHeight, setHeaderHeight] = React.useState(32)
   React.useLayoutEffect(() => {
     const header = scrollHost?.querySelector('thead')
     if (!header) return
@@ -196,12 +295,69 @@ export function AccountsListBody(props: AccountsBodyProps) {
     scrollPaddingStart: headerHeight,
     enabled: virtual,
   })
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = shouldAdjustRowResize
+  const previousLayoutRef = React.useRef<{ order: string[]; estimates: Map<string, number> }>({ order: [], estimates: new Map() })
+  React.useLayoutEffect(() => {
+    const previousLayout = previousLayoutRef.current
+    const currentKeys = items.map(item => String(item.key))
+    const nextEstimates = new Map<string, number>()
+    const staleKeys: string[] = []
+    const offset = scrollRef.current?.scrollTop ?? 0
+    let oldStart = headerHeight
+    const oldStarts = new Map<string, number>()
+    for (const key of previousLayout.order) {
+      oldStarts.set(key, oldStart)
+      const oldEstimate = previousLayout.estimates.get(key)
+      const oldSize = virtualizer.itemSizeCache.get(key) ?? oldEstimate
+      if (oldSize !== undefined) oldStart += oldSize
+    }
+    const sameOrder = previousLayout.order.length === currentKeys.length
+      && previousLayout.order.every((key, index) => key === currentKeys[index])
+    let scrollDelta = 0
+    for (let index = 0; index < items.length; index++) {
+      const key = currentKeys[index]
+      const estimate = estimates[index] ?? GROUP_BAND_HEIGHT
+      nextEstimates.set(key, estimate)
+      const previousEstimate = previousLayout.estimates.get(key)
+      if (previousEstimate === undefined || Math.abs(previousEstimate - estimate) <= 0.01) continue
+      const oldSize = virtualizer.itemSizeCache.get(key) ?? previousEstimate
+      if (Math.abs(oldSize - estimate) <= 0.01) continue
+      staleKeys.push(key)
+      const oldItemStart = oldStarts.get(key)
+      if (virtual && sameOrder && oldItemStart !== undefined && oldItemStart + oldSize <= offset + headerHeight + 0.01) {
+        scrollDelta += estimate - oldSize
+      }
+    }
+    previousLayoutRef.current = { order: currentKeys, estimates: nextEstimates }
+    if (!virtual || !staleKeys.length) return
+    const kept = new Map(virtualizer.itemSizeCache)
+    for (const key of staleKeys) kept.delete(key)
+    // itemSizeCache 不会随 estimateSize 变化失效：行在用量到达前被量成占位高度、
+    // 随后卸载，就会一直保留旧高度；换到估算已变的行前先清掉这些缓存。
+    virtualizer.measure()
+    for (const [key, size] of kept) virtualizer.itemSizeCache.set(key, size)
+    if (scrollDelta && scrollRef.current) {
+      scrollRef.current.scrollTop = Math.max(0, scrollRef.current.scrollTop + scrollDelta)
+    }
+  }, [items, estimates, virtual, virtualizer, scrollRef, headerHeight])
   const visible: VisibleItem[] = virtual ? virtualizer.getVirtualItems() : items.map((item, index) => ({ key: item.key, index, start: 0, end: 0, size: 0 }))
   const headings = React.useMemo(() => new Map(items.flatMap((item, index) => !item.account ? [[item.group.provider, index] as const] : [])), [items])
   const last = visible.at(-1)
   React.useEffect(() => {
-    if (!loading && continuous && accounts.length < total && (!virtual || !last || last.index >= items.length - 12)) void loadMore()
-  }, [loading, continuous, accounts.length, total, virtual, last?.index, items.length, loadMore])
+    if (loading || !continuous || accounts.length >= total) return
+    if (virtual) {
+      if (!last || last.index >= items.length - 12) void loadMore()
+      return
+    }
+    const host = scrollRef.current
+    if (!host) return
+    const check = () => {
+      if (host.scrollHeight - host.scrollTop - host.clientHeight <= 240) void loadMore()
+    }
+    check()
+    host.addEventListener('scroll', check, { passive: true })
+    return () => host.removeEventListener('scroll', check)
+  }, [loading, continuous, accounts.length, total, virtual, last?.index, items.length, loadMore, scrollRef])
   React.useLayoutEffect(() => {
     const ids: string[] = []
     for (const item of visible) {
@@ -257,3 +413,6 @@ function Spacer({ height, columns }: { height: number; columns: number }) {
     <TableCell colSpan={columns} style={{ height, padding: 0, border: 0 }} />
   </TableRow></TableBody>
 }
+
+
+

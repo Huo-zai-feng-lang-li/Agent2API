@@ -7,6 +7,7 @@
 
 ## 0. 当前接续状态
 
+- **账号列表滚动抖动二修（2026-12-18，工作区未提交）**：首轮修复已随 v3.7.6 发布；反馈“还有轻微晃动”后继续定位：① 估算公式漏算多分组换行/积分明细/徽标/恢复倒计时/折叠行/“+N”胶囊，已按真实 CSS 盒模型精确到 0.001px；② TanStack `itemSizeCache` 不随 `estimateSize` 失效，用量到达前测得的占位高度（52.08/70px）在行卸载后残留，滚回重测造成 100px 级跳动，现按旧布局清理估算变化行的缓存并补偿视口上方 `scrollTop`（含吸顶表头遮挡区）；③ 窄屏 ≤767px 卡片布局禁用虚拟化并改底部滚动分页。Chromium 160 账号/12 变体复测：桌面上下滚、快速上滑 `moveCount=0`，窄屏非虚拟 `moveCount=0`，异步用量到达可见锚点漂移 0~0.14px；typecheck、vitest（44）、build 全通过，已重建 `ui/islands` 产物。详见 `.agents/plan-账号列表滚动抖动.md`。
 - **账号列表展开/滚动抖动修复（2026-12-18，工作区未发布）**：
   - 取证：`accounts-list-body.tsx` 的 `estimateSize` 写死 96/52（旧卡片高度），实测表行高为分组条 33px、账号行 52.08px（无读数）/101.84（1 窗口）/131.19（2 窗口）/160.53（3 窗口）/150.31（双列分组）；`collapsed/groups/columns` 变化的 `useEffect` 调用 `virtualizer.measure()` 清空全部 `itemSizeCache`，且滚动时每次可见 key 变化都 `patch({visibleUsageIds})` 触发整页重渲染。Chromium 复现：展开分组 `scrollTop` 跳 2061→1734、`scrollHeight` 8060→10714→10450；滚动条拖到 4000 时 `scrollTop` 被改写 4000→3693→3649。
   - 改动：删除 `measure()` 调用；估算高度改为 33px 分组条 + 按用量窗口/分组形态估算账号行（`estimateAccountRowHeight`）；新增 `setVisibleUsageIds` 静默更新（不 bump version）；稳定虚拟器回调；补 `scrollHost` 挂载后补渲染以绑定父组件滚动容器并重测 `thead`。重建 `desktop-tauri/ui/islands/` 产物。
@@ -312,3 +313,4 @@
 - 验证：全量 `cargo-test.mjs` 992 passed / 2 failed（既有 `native_gateway_*` 栈溢出基线）；加 `RUST_MIN_STACK=33554432` 单跑 3 个网关用例全过。桌面端此前已跑完端到端：7 图预览/放大、全文总结 112/112 条、12 个引用 chip 跳转高亮、带图超时回退提示。
 - 未验证：真正支持视觉的模型下图片随附的正面路径；移动端只做构建，未跑点击级端到端。
 - 发版说明：`docs/release-notes/3.6.23.md`（该目录被 gitignore，正文以发布提交信息为准）。
+
