@@ -29,6 +29,8 @@ export type AttemptDetail = {
   providerLabel?: string
   account?: string
   status?: number | string | null
+  responseAt?: unknown
+  finishedAt?: unknown
   error?: unknown
   retries?: { reason?: unknown; delayMs?: unknown }[]
   errorPolicy?: import('../../../../ui-shared/routing-errors-types').ErrorPolicyRecord
@@ -254,12 +256,19 @@ export function StatusSummary({ row }: { row: RequestRow }) {
   return <span className='req-tag-err' title={title}>{status || t('失败')}</span>
 }
 
-function AttemptCard({ item, index, runningReq }: { item: AttemptDetail; index: number; runningReq: boolean }) {
+function AttemptCard({ item, index, runningReq, requestOk }: {
+  item: AttemptDetail; index: number; runningReq: boolean; requestOk: boolean
+}) {
   const [retriesOpen, setRetriesOpen] = React.useState(false)
   const status = Number(item?.status)
   const hasStatus = item?.status !== null && item?.status !== undefined && Number.isFinite(status)
   const error = item?.error ? String(item.error) : ''
-  const ok = !error && hasStatus && status >= 200 && status < 300
+  // 会话式 / 插件转发成功时不写 HTTP 状态码（后端只落 responseAt / finishedAt）：
+  // 本轮拿到过响应、已结束，且整条请求以 2xx 成功收场，才算无状态码的成功
+  const responded = item?.responseAt !== null && item?.responseAt !== undefined && Number.isFinite(Number(item.responseAt))
+  const finished = item?.finishedAt !== null && item?.finishedAt !== undefined && Number.isFinite(Number(item.finishedAt))
+  const settledSuccess = !error && !hasStatus && !runningReq && requestOk && responded && finished
+  const ok = !error && (hasStatus ? status >= 200 && status < 300 : settledSuccess)
   const providerId = String(item?.provider ?? '').trim()
   const provider = providerName(item) || (providerId || t('未知'))
   const account = item?.account ? String(item.account) : ''
@@ -301,6 +310,10 @@ function AttemptCard({ item, index, runningReq }: { item: AttemptDetail; index: 
           ) : hasStatus ? (
             <Badge variant='success' shape='tag'>
               {t('成功 {status}', { status: String(status) })}
+            </Badge>
+          ) : settledSuccess ? (
+            <Badge variant='success' shape='tag'>
+              {t('成功')}
             </Badge>
           ) : (
             <Badge variant='outline' shape='tag'>
@@ -381,6 +394,7 @@ function AttemptsSection({ row, loading }: { row: RequestRow; loading?: boolean 
   const attempts = Number(row.attempts) || details.length
   const failedCount = details.filter(item => Boolean(item?.error)).length
   const runningReq = isRunning(row)
+  const requestOk = isOk(row)
 
   return (
     <div className='req-detail-group'>
@@ -394,7 +408,7 @@ function AttemptsSection({ row, loading }: { row: RequestRow; loading?: boolean 
       </div>
       <div className='req-detail-attempts'>
         {details.map((item, index) => (
-          <AttemptCard key={index} item={item} index={index} runningReq={runningReq} />
+          <AttemptCard key={index} item={item} index={index} runningReq={runningReq} requestOk={requestOk} />
         ))}
         {details.length < attempts ? (
           <div className='px-1 text-[11.5px] text-muted-foreground'>

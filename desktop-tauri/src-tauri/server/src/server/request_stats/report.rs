@@ -863,6 +863,10 @@ pub(super) fn list_entry_json(
     if row.internal_retries > 0 {
         object.insert("internalRetries".into(), json!(row.internal_retries));
     }
+    // 列表徽章「重试 N」只数失败轮次：多轮请求才带（0 也要带，表示多轮但无失败，如并发落败被取消）
+    if row.attempts > 1 {
+        object.insert("failedAttempts".into(), json!(row.failed_attempts));
+    }
     object.insert("hasClientEvidence".into(), Value::Bool(row.has_client_evidence));
     if !row.client_user_agent.is_empty() {
         object.insert("clientUserAgent".into(), Value::String(row.client_user_agent.clone()));

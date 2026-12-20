@@ -460,6 +460,7 @@
   "采集方式": "Collection method",
   "重新总结": "Summarize again",
   "重试 {n}": "Retry {n}",
+  "重试 {n} 次": "Retried {n} times",
   "重试 {n} 轮": "{n} attempts",
   "重试、关键词替换与隐私脱敏 / 拦截标记": "Retry, keyword replacement and privacy redaction / block tags",
   "重试中": "Retrying",

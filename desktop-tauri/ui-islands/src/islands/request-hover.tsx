@@ -53,6 +53,8 @@ type AttemptDetail = {
   provider?: unknown
   account?: unknown
   status?: unknown
+  responseAt?: unknown
+  finishedAt?: unknown
   error?: unknown
   notice?: unknown
   retries?: unknown
@@ -227,23 +229,31 @@ function RetryRows({ item }: { item: AttemptDetail }) {
 /**
  * 单次尝试的一行：`尝试 N · 提供商（账号）→ 成功(200) / 失败(500)：错误摘要`。
  *
- * 三种结局的判据与颜色：
+ * 四种结局的判据与颜色：
  *   · `error` 非空         → 失败（红），带状态码（可能没有：传输层失败）
  *   · `status` 有值、无错误 → 成功（绿），带状态码
- *   · 两者都无             → 未定论（淡灰）。两种来源：这一轮还在飞（`inFlight`，进行中行的最后
- *     一条明细 —— 转发一开始就在途回写，所以这是常态），以及被手工改过的库。前者写「进行中…」，
- *     后者才写「无结果记录」：对一条正在跑的请求说「无结果」会被读成它已经失败。
+ *   · 无 error、无 status，但本轮拿到了响应且整条请求成功（`requestOk` + `responseAt` +
+ *     `finishedAt`）→ 成功（绿，无状态码）：会话式 / 插件转发（OfficeAce、Loomy 等）成功时
+ *     不写 HTTP 状态码（后端 custom_stateful 的 `finish_last_attempt(None, None)`）
+ *   · 其余两者都无 → 淡灰：这一轮还在飞（`inFlight`，进行中行的最后一条明细）写「进行中…」；
+ *     其余（并发落败被取消、408/504 超时收场、被手工改过的库）写「无结果记录」：
+ *     对一条正在跑的请求说「无结果」会被读成它已经失败。
  *
  * 账号名挂在提供商名后面：一家可以有多个账号，「WorkBuddy / aibjchat001@gmail.com」比只有家名
  * 更能定位到那一轮（这些信息改造前只在运行日志里）。
  */
-function AttemptRow({ item, index, inFlight }: { item: AttemptDetail; index: number; inFlight: boolean }) {
+function AttemptRow({ item, index, inFlight, requestOk }: {
+  item: AttemptDetail; index: number; inFlight: boolean; requestOk: boolean
+}) {
   const name = providerLabel(item.provider)
   const account = String(item.account ?? '').trim()
   const status = Number(item.status)
   const hasStatus = item.status !== null && item.status !== undefined && Number.isFinite(status)
   const error = item.error ? String(item.error) : ''
   const notice = String(item.notice ?? '').trim()
+  const responded = item.responseAt !== null && item.responseAt !== undefined && Number.isFinite(Number(item.responseAt))
+  const finished = item.finishedAt !== null && item.finishedAt !== undefined && Number.isFinite(Number(item.finishedAt))
+  const settledSuccess = !error && !hasStatus && !inFlight && requestOk && responded && finished
   return (
     <>
       <div className={FLOW_ROW}>
@@ -264,6 +274,8 @@ function AttemptRow({ item, index, inFlight }: { item: AttemptDetail; index: num
           <span className='rh-ok font-medium text-success'>{t('成功（{status}）', { status: String(status) })}</span>
         ) : inFlight ? (
           <span className='rh-dim text-muted-foreground'>{t('进行中…')}</span>
+        ) : settledSuccess ? (
+          <span className='rh-ok font-medium text-success'>{t('成功')}</span>
         ) : (
           <span className='rh-dim text-muted-foreground'>{t('无结果记录')}</span>
         )}
@@ -311,6 +323,9 @@ function ChainPanel({ entry }: { entry: RequestEntry }) {
   // 少」，与后端的 MAX_ATTEMPT_DETAILS 无关 —— 上限值改了这条提示仍然成立。
   // 「还在飞」只可能是最后一条：尝试是严格串行的，前面的轮次一旦定局就不再变化。
   const running = (Number(entry.status) || 0) === 0 && !entry.error
+  // 整条请求是否以成功收场：会话式转发成功不带状态码，只能借父行的结局判断这一轮是否成功
+  const statusCode = Number(entry.status)
+  const requestOk = !entry.error && Number.isFinite(statusCode) && statusCode >= 200 && statusCode < 300
   return (
     <>
       <ChainLine details={details} />
@@ -320,6 +335,7 @@ function ChainPanel({ entry }: { entry: RequestEntry }) {
           item={item}
           index={index}
           inFlight={running && index === details.length - 1}
+          requestOk={requestOk}
         />
       ))}
       {details.length < attempts ? (

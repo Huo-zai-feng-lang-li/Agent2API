@@ -1409,6 +1409,8 @@ pub(super) struct RequestListRow {
     pub privacy_action: String,
     pub has_process_facts: bool,
     pub internal_retries: i64,
+    /// 多轮换号里失败的轮数（`attempt_details` 中 `error` 非空的项数；并发落败被取消的不计失败）
+    pub failed_attempts: i64,
     pub has_client_evidence: bool,
     pub recorded_client_name: String,
     pub client_user_agent: String,

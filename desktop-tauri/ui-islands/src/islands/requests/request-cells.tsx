@@ -50,6 +50,7 @@ export type RequestEntry = {
   visionMode?: string
   hasProcessFacts?: boolean
   internalRetries?: number
+  failedAttempts?: number
   hasSensitiveHits?: boolean
   sensitiveHitCount?: number
   hasPrivacyHits?: boolean
@@ -243,7 +244,11 @@ function UnifiedStatusProcessCell({ entry }: { entry: RequestEntry }) {
 
   const attempts = Number(entry.attempts) || 1
   const showRetry = Boolean(entry.hasProcessFacts ?? shared().wbRequestHover?.hasProcessFacts?.(entry) ?? attempts > 1)
-  const retryCount = attempts > 1 ? attempts : (Number(entry.internalRetries) || countRetries(entry))
+  // 换号重试的徽章数字只数失败的轮次（并发落败被取消的不计失败）；旧接口没带 failedAttempts 时退回按轮数估算
+  const failedAttempts = entry.failedAttempts !== undefined && entry.failedAttempts !== null && Number.isFinite(Number(entry.failedAttempts))
+    ? Number(entry.failedAttempts)
+    : attempts - 1
+  const retryCount = attempts > 1 ? failedAttempts : (Number(entry.internalRetries) || countRetries(entry))
 
   const sensHits = Array.isArray(entry.sensitiveHits) ? entry.sensitiveHits : []
   const hasSensitive = Boolean(entry.hasSensitiveHits ?? sensHits.length > 0)
@@ -264,7 +269,7 @@ function UnifiedStatusProcessCell({ entry }: { entry: RequestEntry }) {
     const baseTip = phaseTitleOf(entry)
     const tip = elapsed ? t('{tip}（当前阶段已持续 {time}）', { tip: baseTip, time: elapsed }) : baseTip
     const label = mergeRetryIntoStatus
-      ? (retryCount > 1 ? t('重试中 · 第{n}轮', { n: retryCount }) : t('重试中'))
+      ? (attempts > 1 ? t('重试中 · 第{n}轮', { n: attempts }) : t('重试中'))
       : phaseLabelOf(entry)
     const tone = phaseKey === 'waiting'
       ? 'is-info'
@@ -335,7 +340,7 @@ function UnifiedStatusProcessCell({ entry }: { entry: RequestEntry }) {
       shortWord: t('重试'),
       displayCount: retryCount,
       compactCount: Math.max(1, retryCount),
-      ariaLabel: retryCount > 1 ? t('重试 {n} 轮', { n: retryCount }) : t('触发重试'),
+      ariaLabel: retryCount > 0 ? t('重试 {n} 次', { n: retryCount }) : t('触发重试'),
       toneClass: 'is-warn',
     })
   }
@@ -383,7 +388,9 @@ function UnifiedStatusProcessCell({ entry }: { entry: RequestEntry }) {
           >
             <ProcessSignalIcon kind={actions[0].iconKind} size={11} />
             <span className='req-sig-word'>{actions[0].shortWord}</span>
-            {actions[0].displayCount > 1 ? <span className='req-sig-num'>{actions[0].displayCount}</span> : null}
+            {actions[0].key === 'retry'
+              ? (actions[0].displayCount > 0 ? <span className='req-sig-num'>{actions[0].displayCount}</span> : null)
+              : (actions[0].displayCount > 1 ? <span className='req-sig-num'>{actions[0].displayCount}</span> : null)}
           </button>
         </span>
       ) : actions.length > 1 ? (
