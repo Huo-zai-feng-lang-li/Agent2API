@@ -23,9 +23,14 @@
   - `linux-server`：key `Linux-cargo-v2-<Cargo.lock hash>`，执行同样的服务端构建。
 - `build.yml` 不改：下一个 tag 的 `restore-keys` 前缀会命中 `main` 上最新一版缓存（GitHub 取最近创建的匹配缓存），直接复用上一版 `target/` 增量编译。
 
-## 验证
+## 验证（2026-12-20 已完成）
 
-1. 本地检查 YAML 语法并确认三个缓存 key / restore-keys / 构建命令与 `build.yml` 完全一致。
-2. 提交并推送 `main` 后手动触发一次 `warm-build-cache.yml`（`--ref main`，checkout 当前 v3.7.9 提交）。
-3. 等待三个 job 成功；用 `gh api repos/.../actions/caches` 确认新增缓存 `ref` 为 `refs/heads/main`（v3.7.9 对应 lock hash `846658cb...` / `1c38bd82...`）。
-4. 确认后续 tag 构建的 `restore-keys` 会优先匹配这些新建的 main 缓存。
+1. 本地 `js-yaml` 解析通过，三个 job 为 `windows_desktop` / `windows_server` / `linux-server`；缓存 key、restore-keys、构建命令与 `build.yml` 一致。
+2. 提交 `4cdebb5c` 已推送到 `main`；手动触发 `workflow_dispatch`（run `50631925144`，ref `main`，head `4cdebb5c`）。
+3. 三个 job 全部成功（UTC）：
+   - Linux 服务端：13:34:38 → 13:43:49（9m11s），`Cache not found`，保存 `Linux-cargo-v2-1c38bd82...`（485.6MB）。
+   - Windows 服务端：13:34:34 → 13:46:33（11m59s），restore-key 命中旧缓存（568MB），保存 `Windows-cargo-server-v2-846658cb...`（720.9MB）。
+   - Windows 桌面端：13:34:34 → 13:57:25（22m51s），restore-key 命中旧缓存（977MB），保存 `Windows-cargo-v2-846658cb...`（1,298.0MB）。
+4. `gh api .../actions/caches` 确认上述三个新缓存的 `ref` 均为 `refs/heads/main`（此前 tag 缓存仍为 `refs/heads/refs/tags/v3.7.9`）。下一个 tag 的 `Cargo.lock` hash 变化后，`restore-keys` 前缀（`Windows-cargo-v2-` / `Windows-cargo-server-v2-` / `Linux-cargo-v2-`）可命中这些最新的 main 缓存。
+
+后续机制：之后每次 `build` workflow 在 tag push 上成功，`workflow_run` 会自动在 `main` 作用域跑同一份预热流程；新缓存按各自 `Cargo.lock` hash 写入 `main`，供下一个 tag 恢复。
