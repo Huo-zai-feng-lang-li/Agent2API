@@ -9,6 +9,15 @@ use crate::server::core::{custom_providers, providers};
 #[path = "evaluate_tests.rs"]
 mod tests;
 
+fn local_value(tokens: i64, requests: i64, rate_limit_hits: i64, metric: Metric) -> f64 {
+    match metric {
+        Metric::Tokens => tokens as f64,
+        Metric::Requests => requests as f64,
+        Metric::RateLimitHits => rate_limit_hits as f64,
+        _ => 0.0,
+    }
+}
+
 pub fn compare(value: f64, condition: &Condition) -> bool {
     match condition.comparison {
         Comparison::Lt => value < condition.threshold,
@@ -32,12 +41,12 @@ pub fn read(account: &Value, condition: &Condition, facts: &sources::Facts, coun
             reading.reason = "套餐尚未生效或已经到期".to_string();
             return reading;
         }
-        if source.unlimited && !matches!(condition.metric, Metric::Tokens | Metric::Requests) {
+        if source.unlimited && !condition.metric.is_local() {
             reading.reason = "上游额度无上限".to_string();
             return reading;
         }
     }
-    let value = if matches!(condition.metric, Metric::Tokens | Metric::Requests) {
+    let value = if condition.metric.is_local() {
         reading.local = true;
         let Some(window) = counter::window_for(condition) else { return reading };
         if window.starts_at > now || (window.ends_at > 0 && now >= window.ends_at) {
@@ -54,14 +63,14 @@ pub fn read(account: &Value, condition: &Condition, facts: &sources::Facts, coun
             if !models.is_empty() {
                 for model in models {
                     let value = count.by_model.get(&model.to_ascii_lowercase())
-                        .map(|count| if condition.metric == Metric::Tokens { count.tokens as f64 } else { count.requests as f64 })
+                        .map(|count| local_value(count.tokens, count.requests, count.rate_limit_hits, condition.metric))
                         .unwrap_or(0.0);
                     reading.model_values.insert(model.clone(), value);
                     if compare(value, condition) { reading.models.push(model.clone()); }
                 }
                 reading.model_values.values().copied().reduce(f64::max)
             } else {
-                Some(if condition.metric == Metric::Tokens { count.tokens as f64 } else { count.requests as f64 })
+                Some(local_value(count.tokens, count.requests, count.rate_limit_hits, condition.metric))
             }
         } else { None }
     } else if condition.source_id.is_empty() || condition.source_id == "account" {

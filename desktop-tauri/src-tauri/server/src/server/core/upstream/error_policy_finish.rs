@@ -30,6 +30,33 @@ pub(super) fn persist_account_action(
 use super::{error_policy, rotate, RouteTarget, UpstreamService};
 use super::payload::ProviderContext;
 
+/// 上游返回 HTTP 429 时把这一次触发写进限制器台账（「触发 429」本地指标）。
+///
+/// `model_cooling_down` 是选路前发现账号仍在冷却期、根本没发上游时本地合成的 429，
+/// 不能算作「上游触发了 429」，否则会把同一笔冷却重复计成多次触发。
+fn note_rate_limited(target: &RouteTarget, request_id: &str, model: &str, error: &GatewayError) {
+    if !counts_as_upstream_429(error) {
+        return;
+    }
+    let Some(account_id) = target.account_id.as_deref().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let channel = target
+        .account
+        .as_ref()
+        .map(crate::server::core::limiter::counter::channel_of)
+        .unwrap_or_default();
+    crate::server::core::blocking::in_place(|| {
+        crate::server::core::limiter::counter::note_rate_limit(
+            account_id,
+            request_id,
+            model,
+            &channel,
+            logging::now_ms(),
+        )
+    });
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct StickyContext<'a> {
     pub key: &'a str,
@@ -52,6 +79,11 @@ pub(super) fn forget_sticky(
     }
 }
 
+/// 只有真实上游 429 才计入「触发 429」：本地合成的冷却期 429（`model_cooling_down`，未发上游）不算。
+fn counts_as_upstream_429(error: &GatewayError) -> bool {
+    error.status_code == 429 && error.code.as_deref() != Some("model_cooling_down")
+}
+
 pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_>, providers: &[&str], keys: &rotate::CooldownKeys<'_>,
     target: &RouteTarget, error: &mut GatewayError, tried: &mut Vec<String>, switches_left: &mut usize, switch_total: usize,
     sticky: StickyContext<'_>) -> bool {
@@ -62,6 +94,7 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
     let settings = &ctx.error_policy.settings;
     let decision = error.routing_error.clone().unwrap_or_else(|| error_policy::for_error_with(&ctx.error_policy, &target.provider, &model, error, false));
     error_policy::attach(error, &decision);
+    note_rate_limited(target, &ctx.telemetry.id(), &model, error);
     let replay_or_started = ctx.telemetry.replay_guard().blocked() || ctx.telemetry.response_started();
     let blocked_reason = if ctx.telemetry.response_started() {
         Some("响应已开始，未重放；只记录原账号的恢复时间")
@@ -179,6 +212,7 @@ pub(super) fn record_parallel_failure(
         .unwrap_or_else(|| error_policy::for_error_with(&ctx.error_policy, &target.provider, &model, error, false));
     error_policy::attach(error, &decision);
     error_policy::note(branch_telemetry, &decision, None);
+    note_rate_limited(target, &branch_telemetry.id(), &model, error);
 
     if let Some(account) = target.account_id.as_deref() {
         if decision.deprioritizes() {
@@ -282,5 +316,20 @@ pub(super) fn record_parallel_failure(
         can_refill,
         exclude_keys,
         exclude_provider,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_upstream_429_counts_as_rate_limit_hit() {
+        let upstream = GatewayError::with_status(429, "上游返回 429: too many requests");
+        assert!(counts_as_upstream_429(&upstream));
+        let cooling = GatewayError::with_status(429, "仍在冷却期").with_code("model_cooling_down");
+        assert!(!counts_as_upstream_429(&cooling));
+        let other = GatewayError::with_status(503, "busy");
+        assert!(!counts_as_upstream_429(&other));
     }
 }

@@ -164,6 +164,46 @@ fn invalid_limits_and_out_of_scope_models_are_rejected() {
     assert!(groups::normalize_groups(&value).is_err());
 }
 
+#[test]
+fn rate_limit_hits_metric_reads_local_429_counts_and_validates_as_local_integer() {
+    let cond = local_condition(Metric::RateLimitHits, 1.0, &[], Join::Or);
+    let account = account_with_groups(vec![group(vec![cond.clone()])]);
+    let mut count = counter::Count::default();
+    count.rate_limit_hits = 1;
+    let counts = counter::Facts::from([(("account".into(), counter::key(&cond)), count)]);
+    let reading = read(&account, &cond, &sources::Facts::new(), &counts, 1000);
+    assert!(reading.local);
+    assert!(reading.hit);
+    assert_eq!(reading.value, Some(1.0));
+
+    let scoped = local_condition(Metric::RateLimitHits, 1.0, &["model-a"], Join::Or);
+    let mut count = counter::Count::default();
+    count.by_model.insert(
+        "model-a".into(),
+        counter::ModelCount { tokens: 0, requests: 0, rate_limit_hits: 1 },
+    );
+    let counts = counter::Facts::from([(("account".into(), counter::key(&scoped)), count)]);
+    let scoped_group = group(vec![scoped.clone()]);
+    let state = state(
+        &account_with_groups(vec![scoped_group.clone()]),
+        &scoped_group,
+        &sources::Facts::new(),
+        &counts,
+        1000,
+    );
+    assert!(state.hit);
+    assert_eq!(state.models, ["model-a"]);
+
+    let ok = json!([{"conditions":[{"sourceId":"local","metric":"rate_limit_hits","comparison":"gte","threshold":1,"window":{"reset":"daily","utcOffsetMinutes":480}}]}]);
+    assert!(groups::normalize_groups(&ok).is_ok());
+    let mut zero = ok.clone();
+    zero[0]["conditions"][0]["threshold"] = json!(0);
+    assert!(groups::normalize_groups(&zero).is_err());
+    let mut no_window = ok.clone();
+    no_window[0]["conditions"][0].as_object_mut().unwrap().remove("window");
+    assert!(groups::normalize_groups(&no_window).is_err());
+}
+
 fn account_with_groups(groups: Vec<Group>) -> Value {
     json!({
         "id": "account",
@@ -226,7 +266,7 @@ fn token_count_for(account_id: &str, condition: &Condition, tokens: i64, request
     for (model, model_tokens, model_requests) in by_model {
         count.by_model.insert(
             model.to_ascii_lowercase(),
-            counter::ModelCount { tokens: *model_tokens, requests: *model_requests },
+            counter::ModelCount { tokens: *model_tokens, requests: *model_requests, rate_limit_hits: 0 },
         );
     }
     ((account_id.into(), counter::key(condition)), count)

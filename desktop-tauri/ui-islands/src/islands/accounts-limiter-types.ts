@@ -1,5 +1,5 @@
 export type LimiterJoin = 'and' | 'or'
-export type LimiterMetric = 'remaining' | 'remaining_percent' | 'used' | 'used_percent' | 'tokens' | 'requests'
+export type LimiterMetric = 'remaining' | 'remaining_percent' | 'used' | 'used_percent' | 'tokens' | 'requests' | 'rate_limit_hits'
 export type LimiterComparison = 'lt' | 'lte' | 'gte'
 export type LimiterWindow = {
   reset: 'fixed' | 'rolling' | 'daily' | 'weekly' | 'monthly' | 'total'

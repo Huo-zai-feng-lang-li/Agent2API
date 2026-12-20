@@ -51,7 +51,7 @@ pub fn normalize_groups(value: &Value) -> Result<Vec<Group>, String> {
             if !condition.threshold.is_finite() || condition.threshold < 0.0 {
                 return Err("限制阈值必须是非负有限数字".to_string());
             }
-            if matches!(condition.metric, Metric::Tokens | Metric::Requests)
+            if condition.metric.is_local()
                 && (condition.threshold <= 0.0 || condition.threshold.fract() != 0.0
                     || condition.threshold > 9_007_199_254_740_991.0) {
                 return Err("本地消耗上限必须是大于 0 的安全整数".to_string());
@@ -88,7 +88,7 @@ pub fn normalize_groups(value: &Value) -> Result<Vec<Group>, String> {
                 }
                 condition.source = Some(source.identity());
             }
-            if matches!(condition.metric, Metric::Tokens | Metric::Requests) {
+            if condition.metric.is_local() {
                 let window = condition.window.as_ref().or_else(|| condition.source.as_ref().and_then(|source| source.window.as_ref()))
                     .ok_or_else(|| "本地消耗条件必须选择统计周期".to_string())?;
                 validate_window(window)?;

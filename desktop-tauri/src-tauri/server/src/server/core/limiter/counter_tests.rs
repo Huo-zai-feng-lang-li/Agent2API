@@ -75,6 +75,7 @@ fn rolling_window_expires_out_of_order_events_without_losing_boundary_event() {
             ts,
             tokens,
             requests: 1,
+            rate_limit_hits: 0,
             model: "MODEL-A".into(),
         });
     }
@@ -104,6 +105,7 @@ fn fixed_window_reset_clears_model_totals() {
         model: "model".into(),
         tokens: 100,
         requests: 1,
+        rate_limit_hits: 0,
     });
     count.advance(60_000);
     assert_eq!((count.tokens, count.requests), (0, 0));
@@ -135,4 +137,73 @@ fn duplicate_request_is_counted_once_and_negative_tokens_are_clamped() {
     assert!(insert_event(&conn, "", "request-two", "model", "", 1, 101)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn rate_limit_events_count_separately_and_dedupe_per_account_and_request() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::server::db::schema::migrate(&conn).unwrap();
+    assert!(insert_rate_limit_event(&conn, "account-a", "request-one", "model", "paid", 100)
+        .unwrap()
+        .is_some());
+    assert!(insert_rate_limit_event(&conn, "account-a", "request-one", "model", "paid", 101)
+        .unwrap()
+        .is_none());
+    assert!(insert_rate_limit_event(&conn, "account-b", "request-one", "model", "paid", 100)
+        .unwrap()
+        .is_some());
+    let totals: (i64, i64, i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*),SUM(tokens),SUM(requests),SUM(rate_limit_hits) FROM account_limiter_events",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(totals, (2, 0, 0, 2));
+}
+
+#[test]
+fn rolling_window_expires_rate_limit_events_like_other_local_metrics() {
+    let mut count = Count {
+        window: Window {
+            reset: Reset::Rolling,
+            seconds: 60,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    count.add(Event { ts: 10_000, model: "model".into(), tokens: 0, requests: 0, rate_limit_hits: 1 });
+    count.add(Event { ts: 50_000, model: "model".into(), tokens: 0, requests: 0, rate_limit_hits: 1 });
+    count.advance(100_000);
+    assert_eq!(count.rate_limit_hits, 1);
+    assert_eq!(count.by_model["model"].rate_limit_hits, 1);
+    count.advance(110_001);
+    assert_eq!(count.rate_limit_hits, 0);
+    assert_eq!(count.by_model["model"].rate_limit_hits, 0);
+}
+
+#[test]
+fn fixed_window_reset_clears_rate_limit_hits() {
+    let mut count = Count {
+        window: Window {
+            reset: Reset::Daily,
+            utc_offset_minutes: Some(480),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let day_start = stamp("2024-03-01T00:00:00+08:00");
+    count.advance(day_start);
+    count.add(Event {
+        ts: day_start + 1_000,
+        model: "model".into(),
+        tokens: 0,
+        requests: 0,
+        rate_limit_hits: 1,
+    });
+    count.advance(day_start + 10_000);
+    assert_eq!(count.rate_limit_hits, 1);
+    count.advance(stamp("2024-03-02T00:00:00+08:00"));
+    assert_eq!(count.rate_limit_hits, 0);
+    assert!(count.by_model.is_empty());
 }

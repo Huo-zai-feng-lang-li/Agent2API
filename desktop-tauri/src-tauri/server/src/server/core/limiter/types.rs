@@ -34,6 +34,14 @@ pub enum Metric {
     UsedPercent,
     Tokens,
     Requests,
+    RateLimitHits,
+}
+
+impl Metric {
+    /// 走本地台账（`account_limiter_events`）的指标：不依赖上游额度来源，必须带统计周期。
+    pub fn is_local(self) -> bool {
+        matches!(self, Metric::Tokens | Metric::Requests | Metric::RateLimitHits)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

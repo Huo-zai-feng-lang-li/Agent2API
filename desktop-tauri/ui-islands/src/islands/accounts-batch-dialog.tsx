@@ -28,6 +28,7 @@ import {
   hasSelectedWarmupTargets, startManualWarmupRun, useWarmupOptionsForAccounts, WarmupConfigPicker,
 } from './accounts-warmup'
 import { limiterDraftOf, LimiterSection } from './accounts-dialog-limiter'
+import { isLocalMetric } from './accounts-limiter-model'
 import { readUsageDraft, UsageSettingsSection, usageDraftOf, type UsageDraft } from './accounts-dialog-usage'
 import { draftOfProxy, ProxyForm, readProxyDraft, type ProxyDraft } from './accounts-proxy-form'
 
@@ -117,7 +118,7 @@ export function BatchOperationsPanel({
   const usageAccounts = accounts.filter(supportsUsage)
   const providerUsageUnsupported = Boolean(provider) && accounts.length > 0 && usageAccounts.length === 0
   const editingRules = current === 'limiters' && (limiterMode === 'append' || limiterMode === 'replace')
-  const needsBalance = editingRules && limiterDraft.some(group => group.conditions.some(condition => condition.metric !== 'tokens' && condition.metric !== 'requests'))
+  const needsBalance = editingRules && limiterDraft.some(group => group.conditions.some(condition => !isLocalMetric(condition.metric)))
   const targets = current === 'usageQuery' || needsBalance ? usageAccounts : current === 'warmup' ? enabledAccounts : accounts
   const targetIds = new Set(targets.map(account => account.id))
   const skippedAccounts = accounts.filter(account => !targetIds.has(account.id))

@@ -23,7 +23,6 @@
 use serde_json::{json, Value};
 
 use crate::server::core::limiter::{self, LimiterKind, LimiterRule};
-use crate::server::core::limiter::types::Metric;
 use crate::server::core::providers::{kind_id, ProviderKind};
 
 use super::state::StoredAccount;
@@ -41,7 +40,7 @@ pub(crate) fn migrate_limiters(accounts: &mut [StoredAccount]) -> usize {
         let mut removed = limiter::effective_rules_in(record.fields()).iter().any(|rule| rule.kind == LimiterKind::Token);
         for group in &mut groups {
             let before = group.conditions.len();
-            group.conditions.retain(|condition| !matches!(condition.metric, Metric::Tokens | Metric::Requests));
+            group.conditions.retain(|condition| !condition.metric.is_local());
             removed |= group.conditions.len() != before;
         }
         if !removed { continue; }

@@ -8,7 +8,7 @@ import { t } from '../i18n'
 import { numberText, type AccountRecord } from './accounts-shared'
 import { providerOf } from './accounts-domain'
 import type { LimiterCondition, LimiterMetric, LimiterWindow, QuotaSource } from './accounts-limiter-types'
-import { metricLabel, modelsOf, sourceIdentity, sourceLabel, sourcesOf } from './accounts-limiter-model'
+import { isLocalMetric, metricLabel, modelsOf, sourceIdentity, sourceLabel, sourcesOf } from './accounts-limiter-model'
 import { isCreditUnit, usageUnitLabel } from '../../../ui-shared/usage-readings'
 
 const RESET_OPTIONS: Array<{ value: LimiterWindow['reset']; label: () => string }> = [
@@ -44,7 +44,7 @@ function draftOf(condition: LimiterCondition): Draft {
   const unit = condition.metric === 'tokens' && condition.threshold % 100_000_000 === 0 ? 'yi'
     : condition.metric === 'tokens' && condition.threshold % 10_000 === 0 ? 'wan' : 'unit'
   return { condition: { ...structuredClone(condition), window: condition.window || condition.source?.window,
-    sourceId: condition.sourceId || (condition.metric === 'tokens' || condition.metric === 'requests' ? 'local' : 'account') }, unit,
+    sourceId: condition.sourceId || (isLocalMetric(condition.metric) ? 'local' : 'account') }, unit,
     threshold: String(condition.threshold / (unit === 'yi' ? 100_000_000 : unit === 'wan' ? 10_000 : 1)),
     period: String(((condition.window || condition.source?.window)?.seconds || 3600) / 3600),
     anchor: dateInput((condition.window || condition.source?.window)?.startsAt),
@@ -53,7 +53,7 @@ function draftOf(condition: LimiterCondition): Draft {
 }
 
 function metricsFor(source: QuotaSource | undefined): LimiterMetric[] {
-  if (!source || source.id === 'local' || source.localOnly) return ['tokens', 'requests']
+  if (!source || source.id === 'local' || source.localOnly) return ['tokens', 'requests', 'rate_limit_hits']
   if (source.id === 'account') return ['remaining']
   const result: LimiterMetric[] = []
   if (!source.unlimited) {
@@ -87,7 +87,7 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
   const plans = [...new Map(sources.filter(source => source.planId).map(source => [source.planId!, source.planName || source.planId!])).entries()]
   const plan = source?.planId || ''
   const options = sources.filter(source => source.id === 'account' || (plan ? source.planId === plan : !source.planId))
-  const local = condition.metric === 'tokens' || condition.metric === 'requests'
+  const local = isLocalMetric(condition.metric)
   const convertedThreshold = Number(draft.threshold) * (draft.unit === 'yi' ? 100_000_000 : draft.unit === 'wan' ? 10_000 : 1)
   const thresholdPreview = condition.metric === 'tokens' && draft.unit !== 'unit' && draft.threshold.trim()
     && Number.isSafeInteger(convertedThreshold) && convertedThreshold > 0 ? convertedThreshold.toLocaleString('en-US') : ''
@@ -97,7 +97,7 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
     ? source.models.map(model => ({ value: model, label: model })) : modelsOf(account, providerId)
   for (const model of condition.models) if (!modelOptions.some(option => option.value === model)) modelOptions.push({ value: model, label: model })
   const metrics = [...new Set([...metricsFor(source), condition.metric])]
-    .filter(metric => providerOf(account) !== 'codearts' || metric !== 'tokens' && metric !== 'requests')
+    .filter(metric => providerOf(account) !== 'codearts' || !isLocalMetric(metric))
   const update = (next: Partial<LimiterCondition>) => {
     setError('')
     setDraft(current => ({ ...current, condition: { ...current.condition, ...next } }))
@@ -198,7 +198,7 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
           <Select value={condition.metric} onValueChange={metric => {
             if (!metric) return
             update({ metric: metric as LimiterMetric, comparison: metric.startsWith('remaining') ? 'lte' : 'gte' })
-            setDraft(current => ({ ...current, threshold: '', unit: 'unit' }))
+            setDraft(current => ({ ...current, threshold: metric === 'rate_limit_hits' ? '1' : '', unit: 'unit' }))
           }}>
             <SelectTrigger className='min-w-[190px]'><SelectValue>{metricLabel(condition.metric)}</SelectValue></SelectTrigger>
             <SelectContent>{metrics.map(metric => <SelectItem key={metric} value={metric}>{metricLabel(metric)}</SelectItem>)}</SelectContent>
@@ -215,7 +215,7 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
           {condition.metric === 'tokens' ? <Select value={draft.unit} onValueChange={unit => setDraft({ ...draft, unit: unit as Draft['unit'] })}>
             <SelectTrigger className='w-[84px]' aria-label={t('Token 单位')}><SelectValue>{draft.unit === 'yi' ? t('亿') : draft.unit === 'wan' ? t('万') : t('个')}</SelectValue></SelectTrigger>
             <SelectContent><SelectItem value='yi'>{t('亿')}</SelectItem><SelectItem value='wan'>{t('万')}</SelectItem><SelectItem value='unit'>{t('个')}</SelectItem></SelectContent>
-          </Select> : <span className='detail'>{condition.metric.endsWith('percent') ? '%' : condition.metric === 'requests' ? t('次') : usageUnitLabel(source?.unit || '', t)}</span>}
+          </Select> : <span className='detail'>{condition.metric.endsWith('percent') ? '%' : condition.metric === 'requests' || condition.metric === 'rate_limit_hits' ? t('次') : usageUnitLabel(source?.unit || '', t)}</span>}
         </FieldGroup>
         {thresholdPreview ? <p className='detail'>{t('实际阈值：{value} Token', { value: thresholdPreview })}</p> : null}
         {local ? <>
@@ -250,6 +250,7 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
           ? t('本地统计只包含经过本网关的请求，不等于上游账单；清理请求日志不会清零。套餐选择用于限定保护范围，不会强制上游扣指定套餐。')
           : t('按上游额度查询的读数判定；模型共用同一个额度池时，选择模型不会拆分该池余额。')}</p>
         {local && modelOptions.length > 0 ? <p className='detail'>{t('选中多个模型时，每个模型单独累计、单独比较阈值；不合并用量。')}</p> : null}
+        {condition.metric === 'rate_limit_hits' ? <p className='detail'>{t('「触发 429」统计经过本网关、上游返回 HTTP 429 的请求：同一请求在同一账号上记 1 次；达到阈值后该账号按统计周期被跳过，周期重置（如北京时间 0 点）后自动恢复。')}</p> : null}
         {source?.localEstimate ? <p className='detail text-warning'>{t('上游没有提供此额度的分桶用量，当前使用本地估算保护；在其他客户端产生的消耗不会计入。')}</p> : null}
         {source?.channel && source.channel !== String(account?.quotaChannel || account?.zcodePlan || '') ? <p className='detail text-warning'>
           {t('此额度不属于账号当前使用的通道，切换到对应通道后才参与判定。')}

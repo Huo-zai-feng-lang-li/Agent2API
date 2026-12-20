@@ -18,6 +18,7 @@ static DB: OnceLock<Option<Db>> = OnceLock::new();
 pub struct ModelCount {
     pub tokens: i64,
     pub requests: i64,
+    pub rate_limit_hits: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -26,12 +27,14 @@ struct Event {
     model: String,
     tokens: i64,
     requests: i64,
+    rate_limit_hits: i64,
 }
 
 #[derive(Debug, Default)]
 pub struct Count {
     pub tokens: i64,
     pub requests: i64,
+    pub rate_limit_hits: i64,
     pub start: i64,
     pub end: i64,
     pub watermark: i64,
@@ -47,6 +50,7 @@ impl Clone for Count {
         Self {
             tokens: self.tokens,
             requests: self.requests,
+            rate_limit_hits: self.rate_limit_hits,
             start: self.start,
             end: self.end,
             watermark: self.watermark,
@@ -63,9 +67,11 @@ impl Count {
     fn add(&mut self, event: Event) {
         self.tokens = self.tokens.saturating_add(event.tokens);
         self.requests = self.requests.saturating_add(event.requests);
+        self.rate_limit_hits = self.rate_limit_hits.saturating_add(event.rate_limit_hits);
         let model = self.by_model.entry(event.model.to_ascii_lowercase()).or_default();
         model.tokens = model.tokens.saturating_add(event.tokens);
         model.requests = model.requests.saturating_add(event.requests);
+        model.rate_limit_hits = model.rate_limit_hits.saturating_add(event.rate_limit_hits);
         if self.window.reset == Reset::Rolling {
             let index = self.events.iter().position(|existing| existing.ts > event.ts)
                 .unwrap_or(self.events.len());
@@ -80,14 +86,17 @@ impl Count {
                 let Some(event) = self.events.pop_front() else { break };
                 self.tokens = self.tokens.saturating_sub(event.tokens).max(0);
                 self.requests = self.requests.saturating_sub(event.requests).max(0);
+                self.rate_limit_hits = self.rate_limit_hits.saturating_sub(event.rate_limit_hits).max(0);
                 if let Some(model) = self.by_model.get_mut(&event.model.to_ascii_lowercase()) {
                     model.tokens = model.tokens.saturating_sub(event.tokens).max(0);
                     model.requests = model.requests.saturating_sub(event.requests).max(0);
+                    model.rate_limit_hits = model.rate_limit_hits.saturating_sub(event.rate_limit_hits).max(0);
                 }
             }
         } else if self.start != start {
             self.tokens = 0;
             self.requests = 0;
+            self.rate_limit_hits = 0;
             self.by_model.clear();
         }
         self.start = start;
@@ -203,7 +212,7 @@ fn refresh_inner(accounts: &[serde_json::Value], replace: bool) {
         let Some(id) = account.get("id").and_then(serde_json::Value::as_str) else { continue };
         for group in super::groups::effective_groups(account) {
             for condition in group.conditions {
-                if matches!(condition.metric, Metric::Tokens | Metric::Requests) {
+                if condition.metric.is_local() {
                     queries.insert((id.to_string(), key(&condition)), condition);
                 }
             }
@@ -219,7 +228,7 @@ fn refresh_inner(accounts: &[serde_json::Value], replace: bool) {
         let watermark: i64 = conn.query_row("SELECT COALESCE(MAX(row_id), 0) FROM account_limiter_events", [], |row| row.get(0))?;
         let mut facts = Facts::new();
         let mut statement = conn.prepare(
-            "SELECT ts, model, tokens, requests FROM account_limiter_events \
+            "SELECT ts, model, tokens, requests, rate_limit_hits FROM account_limiter_events \
              WHERE account_id = ?1 AND ts >= ?2 AND (?3 = 0 OR ts < ?3) \
              AND (?4 = '' OR channel = ?4) ORDER BY ts")?;
         for ((id, key), condition) in queries {
@@ -227,7 +236,13 @@ fn refresh_inner(accounts: &[serde_json::Value], replace: bool) {
             let (start, end) = window_bounds(&window, now);
             let channel = condition.source.as_ref().map(|source| source.channel.as_str()).unwrap_or("");
             let rows = statement.query_map(params![id, start, end, channel], |row| {
-                Ok(Event { ts: row.get(0)?, model: row.get(1)?, tokens: row.get(2)?, requests: row.get(3)? })
+                Ok(Event {
+                    ts: row.get(0)?,
+                    model: row.get(1)?,
+                    tokens: row.get(2)?,
+                    requests: row.get(3)?,
+                    rate_limit_hits: row.get(4)?,
+                })
             })?;
             let mut count = Count { start, end, watermark, window,
                 models: models_for(&condition).to_vec(), channel: channel.to_string(), ..Count::default() };
@@ -257,7 +272,34 @@ pub fn note(id: &str, request_id: &str, model: &str, channel: &str, tokens: i64,
         insert_event(conn, id, request_id, model, channel, tokens, ts)
     }).and_then(Result::ok).flatten();
     let Some(row_id) = inserted else { return false };
-    update_facts(id, model, channel, tokens, ts, row_id);
+    apply_event_to_facts(
+        id,
+        model,
+        channel,
+        Event { ts, model: model.to_string(), tokens: tokens.max(0), requests: 1, rate_limit_hits: 0 },
+        row_id,
+    );
+    true
+}
+
+/// 记录一次该账号向请求上游收到的 HTTP 429（「触发 429」指标的数据源）。
+///
+/// 同一请求在同一账号上重复上报只计一次：去重键随账号区分，一条请求先 429
+/// 再顺延到别的账号时，两条事件互不覆盖。
+pub fn note_rate_limit(id: &str, request_id: &str, model: &str, channel: &str, ts: i64) -> bool {
+    if id.is_empty() { return false; }
+    let Some(db) = DB.get().and_then(Option::as_ref) else { return false };
+    let inserted = db.with_mut(|conn| {
+        insert_rate_limit_event(conn, id, request_id, model, channel, ts)
+    }).and_then(Result::ok).flatten();
+    let Some(row_id) = inserted else { return false };
+    apply_event_to_facts(
+        id,
+        model,
+        channel,
+        Event { ts, model: model.to_string(), tokens: 0, requests: 0, rate_limit_hits: 1 },
+        row_id,
+    );
     true
 }
 
@@ -281,6 +323,30 @@ pub(crate) fn insert_event(
     Ok((changed == 1).then(|| conn.last_insert_rowid()))
 }
 
+/// 429 事件入台账：`requests` / `tokens` 记 0，只累加 `rate_limit_hits`。
+pub(crate) fn insert_rate_limit_event(
+    conn: &rusqlite::Connection,
+    id: &str,
+    request_id: &str,
+    model: &str,
+    channel: &str,
+    ts: i64,
+) -> rusqlite::Result<Option<i64>> {
+    if id.is_empty() { return Ok(None); }
+    let event_id = if request_id.is_empty() {
+        format!("{id}:429:{ts}:{model}")
+    } else {
+        format!("{request_id}:429:{id}")
+    };
+    let changed = conn.execute(
+        "INSERT OR IGNORE INTO account_limiter_events \
+         (id, account_id, model, channel, ts, tokens, requests, rate_limit_hits) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, 1)",
+        params![event_id, id, model, channel, ts],
+    )?;
+    Ok((changed == 1).then(|| conn.last_insert_rowid()))
+}
+
 /// 只能在事务提交且数据库连接锁释放后更新，刷新路径按事实锁、数据库锁的顺序取锁。
 pub(crate) fn update_facts(
     id: &str,
@@ -290,15 +356,25 @@ pub(crate) fn update_facts(
     ts: i64,
     row_id: i64,
 ) {
+    apply_event_to_facts(
+        id,
+        model,
+        channel,
+        Event { ts, model: model.to_string(), tokens: tokens.max(0), requests: 1, rate_limit_hits: 0 },
+        row_id,
+    );
+}
+
+fn apply_event_to_facts(id: &str, model: &str, channel: &str, event: Event, row_id: i64) {
     if let Ok(mut facts) = slot().lock() {
         let now = logging::now_ms();
         for ((account, _), count) in facts.iter_mut() {
             if account != id || row_id <= count.watermark { continue; }
             count.advance(now);
-            if ts < count.start || (count.end > 0 && ts >= count.end) { continue; }
+            if event.ts < count.start || (count.end > 0 && event.ts >= count.end) { continue; }
             if !count.channel.is_empty() && count.channel != channel { continue; }
             if !count.models.is_empty() && !count.models.iter().any(|wanted| wanted.eq_ignore_ascii_case(model)) { continue; }
-            count.add(Event { ts, model: model.to_string(), tokens: tokens.max(0), requests: 1 });
+            count.add(event.clone());
         }
     }
     crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Usage);

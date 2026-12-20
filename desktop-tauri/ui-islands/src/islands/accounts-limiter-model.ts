@@ -53,14 +53,19 @@ export function statesOf(account: AccountRecord | null | undefined): LimiterGrou
   return limiterStatesOf(account) || []
 }
 
+/** 走本地台账统计的指标（Token / 请求次数 / 触发 429）：不依赖上游额度来源。 */
+export function isLocalMetric(metric: LimiterCondition['metric']): boolean {
+  return metric === 'tokens' || metric === 'requests' || metric === 'rate_limit_hits'
+}
+
 export function limiterHit(account: AccountRecord | null | undefined, metric?: 'balance' | 'token', action = 'skip'): boolean {
   if (!account) return false
   const groups = groupsOf(account)
   const states = statesOf(account)
   return groups.some((group, index) => group.enabled && group.action === action && states[index]?.hit
     && (!metric || group.conditions.some(condition => metric === 'token'
-      ? condition.metric === 'tokens' || condition.metric === 'requests'
-      : condition.metric !== 'tokens' && condition.metric !== 'requests')))
+      ? isLocalMetric(condition.metric)
+      : !isLocalMetric(condition.metric))))
 }
 
 export function sourceLabel(source: QuotaSource | null | undefined, id = source?.id || 'account'): string {
@@ -85,14 +90,15 @@ export function groupHit(conditions: LimiterCondition[], readings: Array<{ hit: 
 }
 
 export function conditionText(condition: LimiterCondition, account?: AccountRecord, provider?: string): string {
-  const id = condition.sourceId || (condition.metric === 'tokens' || condition.metric === 'requests' ? 'local' : 'account')
+  const id = condition.sourceId || (isLocalMetric(condition.metric) ? 'local' : 'account')
   const current = sourcesOf(account, provider).find(source => source.id === id)
   const source = sourceLabel(current || condition.source, id)
   const models = condition.models.length ? condition.models.join('、') : t('全部模型')
   const metric = metricLabel(condition.metric)
   const sign = condition.comparison === 'lt' ? '<' : condition.comparison === 'lte' ? '≤' : '≥'
   const unit = condition.metric.endsWith('percent') ? '%' : condition.metric === 'tokens' ? 'Token'
-    : condition.metric === 'requests' ? t('次') : usageUnitLabel(current?.unit || condition.source?.unit || '', t)
+    : condition.metric === 'requests' || condition.metric === 'rate_limit_hits' ? t('次')
+    : usageUnitLabel(current?.unit || condition.source?.unit || '', t)
   const quota = condition.metric === 'tokens' ? tokenCount(condition.threshold) : String(condition.threshold)
   return `${source} · ${models} · ${metric} ${sign} ${quota} ${unit}`.trim()
 }
@@ -105,6 +111,7 @@ export function metricLabel(metric: LimiterCondition['metric']): string {
     case 'used_percent': return t('已用比例')
     case 'tokens': return t('本地 Token 消耗')
     case 'requests': return t('本地请求次数')
+    case 'rate_limit_hits': return t('触发 429')
   }
 }
 
@@ -119,7 +126,7 @@ export function readingText(reading: LimiterReading | undefined, condition: Limi
   const unit = usageUnitLabel(source?.unit || condition.source?.unit || '', t)
   const format = (value: number) => condition.metric === 'tokens' ? `${tokenCount(value)} Token`
     : condition.metric.endsWith('percent') ? `${Number(value.toFixed(2))}%`
-    : `${Number(value.toFixed(2))} ${condition.metric === 'requests' ? t('次') : unit}`.trim()
+    : `${Number(value.toFixed(2))} ${condition.metric === 'requests' || condition.metric === 'rate_limit_hits' ? t('次') : unit}`.trim()
   const models = Object.entries(reading.modelValues || {})
   return models.length ? models.map(([model, value]) => `${model}：${format(value)}`).join(' · ') : format(reading.value)
 }

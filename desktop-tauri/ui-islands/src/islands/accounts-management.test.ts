@@ -19,6 +19,15 @@ import {
   visibleAccounts,
   type AccountFilter,
 } from './accounts-domain'
+import { t } from '../i18n'
+import {
+  adoptLimiterSnapshot,
+  conditionText,
+  isLocalMetric,
+  limiterHit,
+  metricLabel,
+  readingText,
+} from './accounts-limiter-model'
 import {
   clearFilter,
   clearSelection,
@@ -331,5 +340,43 @@ describe('账号管理：accounts-store 状态与持久化', () => {
     localStorage.setItem('workbuddy-desktop-accounts-group-total-filtered', '1')
     syncGroupTotalPreference()
     expect(getStore().groupTotalFiltered).toBe(true)
+  })
+})
+
+describe('限制器「触发 429」本地指标', () => {
+  const condition = {
+    join: 'or' as const,
+    sourceId: 'local',
+    models: [],
+    metric: 'rate_limit_hits' as const,
+    comparison: 'gte' as const,
+    threshold: 1,
+    window: { reset: 'daily' as const, utcOffsetMinutes: 480 },
+  }
+
+  afterEach(() => {
+    adoptLimiterSnapshot({ limiterStates: {} })
+  })
+
+  it('文案按本地来源与「次」为单位展示', () => {
+    expect(isLocalMetric('rate_limit_hits')).toBe(true)
+    expect(isLocalMetric('remaining')).toBe(false)
+    expect(metricLabel('rate_limit_hits')).toBe(t('触发 429'))
+    expect(conditionText(condition)).toBe('本地用量保护 · 全部模型 · 触发 429 ≥ 1 次')
+    expect(readingText({
+      known: true, value: 1, hit: true, local: true, models: [], modelValues: {}, windowStart: 0, resetsAt: 0, reason: '',
+    }, condition)).toBe('1 次')
+  })
+
+  it('429 条件命中归入本地保护，不算余额条件', () => {
+    adoptLimiterSnapshot({
+      limiterStates: { 'acc-429': [{ hit: true, account: true, models: [], conditions: [] }] },
+    })
+    const account = {
+      id: 'acc-429',
+      limiterGroups: [{ enabled: true, action: 'skip', target: 'account', conditions: [condition] }],
+    }
+    expect(limiterHit(account as never, 'token')).toBe(true)
+    expect(limiterHit(account as never, 'balance')).toBe(false)
   })
 })

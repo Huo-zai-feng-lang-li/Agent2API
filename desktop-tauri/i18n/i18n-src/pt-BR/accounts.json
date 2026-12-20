@@ -880,6 +880,8 @@
   "本地用量保护": "Proteção de consumo local",
   "本地统计只包含经过本网关的请求，不等于上游账单；清理请求日志不会清零。套餐选择用于限定保护范围，不会强制上游扣指定套餐。": "Os contadores locais incluem apenas requisições por este gateway, não a fatura do provedor. Limpar os logs não os zera. A seleção do plano define o alcance da proteção, sem obrigar o provedor a descontar desse plano.",
   "本地请求次数": "Número de requisições locais",
+  "触发 429": "Disparos de HTTP 429",
+  "「触发 429」统计经过本网关、上游返回 HTTP 429 的请求：同一请求在同一账号上记 1 次；达到阈值后该账号按统计周期被跳过，周期重置（如北京时间 0 点）后自动恢复。": "“Disparos de HTTP 429” conta as requisições por este gateway que receberam HTTP 429 do provedor: a mesma requisição conta uma vez por conta. Ao atingir o limite, a conta é ignorada durante o período de contagem e volta automaticamente quando o período reinicia (ex.: 00:00 no horário de Pequim).",
   "本地领取于 {time}": "Resgatado localmente em {time}",
   "本提供商不支持积分到期排序，默认保持手动顺序；可按需启用账号添加时间排序。": "Este provedor não oferece ordenação por vencimento dos créditos, então a ordem manual é o padrão. Ative a ordenação por data de adição se necessário.",
   "本提供商默认启用最快到期优先，账号添加时间默认关闭；关闭全部规则可恢复手动顺序。": "Este provedor usa por padrão o vencimento mais próximo primeiro, com a ordenação por data de adição desativada. Desative todas as regras para restaurar a ordem manual.",

@@ -510,6 +510,39 @@ fn v43_to_v44_adds_decode_status_preserving_existing_rows() {
 }
 
 #[test]
+fn v52_to_v53_adds_rate_limit_hits_preserving_existing_limiter_events() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=52 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 52).unwrap();
+    conn.execute(
+        "INSERT INTO account_limiter_events (id, account_id, model, channel, ts, tokens, requests) \
+         VALUES ('req-1', 'acc-1', 'm1', '', 1700000001000, 120, 1)",
+        [],
+    )
+    .unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+    let (tokens, requests, hits): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT tokens, requests, rate_limit_hits FROM account_limiter_events WHERE id = 'req-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((tokens, requests, hits), (120, 1, 0));
+    conn.execute(
+        "INSERT INTO account_limiter_events (id, account_id, model, channel, ts, tokens, requests, rate_limit_hits) \
+         VALUES ('req-1:429:acc-1', 'acc-1', 'm1', '', 1700000002000, 0, 0, 1)",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
 fn v50_to_v51_adds_daily_client_ip_stats_and_covers_stats_cleared_and_heatmap_queries() {
     let conn = Connection::open_in_memory().unwrap();
     let mut cleaned = 0;

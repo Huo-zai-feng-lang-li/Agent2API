@@ -428,7 +428,10 @@ pub fn is_reserved(key: &str) -> bool {
 /// ── 版本 52：报表覆盖索引补齐与按天客户端 IP 汇总列（上游 v51 顺延）──
 /// `request_daily` 增加 `client_ip_stats` 列（默认 `'[]'`），将客户端 IP 统计收进
 /// 按天聚合表；同时重建 `idx_requests_summary` 纳入 `stats_cleared` 与 `cost_usd`。
-pub const SCHEMA_VERSION: i64 = 52;
+/// ── 版本 53：限制器本地台账新增「触发 429」计数列 ─────────────
+/// `account_limiter_events` 增加 `rate_limit_hits`（默认 0）：账号向上游发请求
+/// 收到 HTTP 429 时记 1，供限制器按自然日（可选北京时间）等窗口统计并拦截。
+pub const SCHEMA_VERSION: i64 = 53;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1191,8 +1194,24 @@ fn apply_version(
         50 => v49_upgrade_request_clear_flags(conn),
         51 => v50_upgrade_request_client_ip(conn),
         52 => v51_upgrade_report_perf(conn),
+        53 => v52_upgrade_limiter_rate_limit_hits(conn),
         _ => Ok(()),
     }
+}
+
+/// 版本 53：为 `account_limiter_events` 增加 `rate_limit_hits` 列（限制器「触发 429」指标）。
+fn v52_upgrade_limiter_rate_limit_hits(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('account_limiter_events') WHERE name = 'rate_limit_hits'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(
+            "ALTER TABLE account_limiter_events ADD COLUMN rate_limit_hits INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
 }
 
 /// 版本 40：`requests` 补测速列（`schema_request_speed.sql`）。

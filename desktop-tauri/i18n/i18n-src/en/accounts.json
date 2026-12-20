@@ -880,6 +880,8 @@
   "本地用量保护": "Local usage protection",
   "本地统计只包含经过本网关的请求，不等于上游账单；清理请求日志不会清零。套餐选择用于限定保护范围，不会强制上游扣指定套餐。": "Local counters include only requests through this gateway, not the upstream bill. Clearing request logs does not reset them. Selecting a plan scopes protection; it does not force the upstream to charge that plan.",
   "本地请求次数": "Local request count",
+  "触发 429": "HTTP 429 triggered",
+  "「触发 429」统计经过本网关、上游返回 HTTP 429 的请求：同一请求在同一账号上记 1 次；达到阈值后该账号按统计周期被跳过，周期重置（如北京时间 0 点）后自动恢复。": "“HTTP 429 triggered” counts requests through this gateway that received HTTP 429 from upstream: the same request counts once per account. Once the threshold is reached, the account is skipped for the selected counting period and recovers automatically when the period resets (e.g. 00:00 Beijing time).",
   "本地领取于 {time}": "Claimed locally at {time}",
   "本提供商不支持积分到期排序，默认保持手动顺序；可按需启用账号添加时间排序。": "This provider does not support credit expiry sorting, so manual order is the default. Enable added-time sorting if needed.",
   "本提供商默认启用最快到期优先，账号添加时间默认关闭；关闭全部规则可恢复手动顺序。": "This provider defaults to soonest expiry first, with added-time sorting off. Turn off all rules to restore manual order.",
