@@ -743,7 +743,7 @@ function SecurityApp() {
               </label>
               <label className='flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--text-2)]'>
                 <Switch checked={externalOnly} onCheckedChange={(v: boolean) => setExternalOnly(Boolean(v))} />
-                <span>{t('仅看外网 (隐藏 127)')}</span>
+                <span>{t('仅看外网 (隐藏 127 与内网)')}</span>
               </label>
               <Button size='sm' variant='secondary' onClick={() => void loadAll()}>
                 {t('查询')}

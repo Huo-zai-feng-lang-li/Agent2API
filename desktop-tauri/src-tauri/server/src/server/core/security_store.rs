@@ -444,7 +444,10 @@ fn is_private_ip(ip_str: &str) -> bool {
             v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
         }
         std::net::IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local()
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
         }
     }
 }
@@ -623,6 +626,13 @@ async fn fetch_geo_portrait_or_fallback(ip: &str) -> Option<IpGeoInfo> {
     None
 }
 
+/// 「仅看外网」SQL 条件：排除回环与内网地址（日志写入前 IP 已经 `normalize_ip_string` 规范化为小写标准形式）。
+/// 与 [`is_private_ip`] + [`is_loopback_ip`] 保持同一口径：IPv4 回环/私网/链路本地/未指定、IPv6 回环/未指定/ULA/链路本地。
+const EXTERNAL_IP_SQL: &str = "ip NOT IN ('127.0.0.1', '::1', 'localhost', '0.0.0.0', '::') \
+    AND ip NOT GLOB '127.*' AND ip NOT GLOB '10.*' AND ip NOT GLOB '192.168.*' AND ip NOT GLOB '169.254.*' \
+    AND NOT (ip GLOB '172.1[6-9].*' OR ip GLOB '172.2[0-9].*' OR ip GLOB '172.3[01].*') \
+    AND ip NOT GLOB 'fc*' AND ip NOT GLOB 'fd*' AND ip NOT GLOB 'fe[89ab]*'";
+
 pub fn get_ip_access_logs(
     limit: usize,
     offset: usize,
@@ -642,7 +652,7 @@ pub fn get_ip_access_logs(
             conditions.push("is_blocked = 1".to_string());
         }
         if external_only {
-            conditions.push("ip NOT IN ('127.0.0.1', '::1', 'localhost')".to_string());
+            conditions.push(EXTERNAL_IP_SQL.to_string());
         }
         if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
             let pattern = format!("%{}%", q);
@@ -810,17 +820,20 @@ pub fn get_security_stats() -> Result<IpSecurityStats, String> {
             |r| r.get(0),
         )?;
 
-        let mut stmt = conn.prepare(
+        // TOP IP 画像只面向公网来源：与「仅看外网」同口径，回环与内网地址不进榜。
+        let top_ips_sql = format!(
             "SELECT ip,
                     COUNT(*) as cnt,
                     SUM(CASE WHEN is_blocked = 1 THEN 1 ELSE 0 END) as blocked_cnt,
                     MAX(timestamp) as last_seen,
                     MAX(country) as country
              FROM ip_access_logs
+             WHERE {EXTERNAL_IP_SQL}
              GROUP BY ip
              ORDER BY cnt DESC
-             LIMIT 10",
-        )?;
+             LIMIT 10"
+        );
+        let mut stmt = conn.prepare(&top_ips_sql)?;
         let mut top_ips = stmt
             .query_map([], |row| {
                 Ok(IpRankingEntry {
@@ -1190,5 +1203,56 @@ mod tests {
 
         remove_from_blacklist(&entry.id).unwrap();
         assert_eq!(get_blacklist().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn external_only_filter_hides_loopback_and_lan_ips() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE ip_access_logs (id INTEGER PRIMARY KEY, ip TEXT NOT NULL);")
+            .unwrap();
+        let samples = [
+            ("127.0.0.1", false),
+            ("127.0.0.2", false),
+            ("::1", false),
+            ("::", false),
+            ("localhost", false),
+            ("0.0.0.0", false),
+            ("192.168.110.150", false),
+            ("10.0.0.8", false),
+            ("172.16.0.1", false),
+            ("172.31.255.254", false),
+            ("169.254.1.1", false),
+            ("fd12:3456::1", false),
+            ("fe80::1", false),
+            ("172.15.0.1", true),
+            ("172.32.0.1", true),
+            ("8.8.8.8", true),
+            ("203.0.113.42", true),
+            ("2408:8207::1", true),
+        ];
+        for (index, (ip, _)) in samples.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO ip_access_logs (id, ip) VALUES (?1, ?2)",
+                params![index as i64 + 1, ip],
+            )
+            .unwrap();
+        }
+        let sql = format!("SELECT ip FROM ip_access_logs WHERE {EXTERNAL_IP_SQL} ORDER BY id");
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let kept: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        let expected: Vec<String> = samples
+            .iter()
+            .filter(|(_, external)| *external)
+            .map(|(ip, _)| ip.to_string())
+            .collect();
+        assert_eq!(kept, expected);
+        for (ip, external) in samples {
+            let rust_external = !is_private_ip(ip) && !is_loopback_ip(ip);
+            assert_eq!(rust_external, external, "SQL 与 Rust 外网判定不一致: {ip}");
+        }
     }
 }
