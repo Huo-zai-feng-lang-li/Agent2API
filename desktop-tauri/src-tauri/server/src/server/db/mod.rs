@@ -195,6 +195,11 @@ pub const FILE_NAME: &str = "agent2api.db";
 /// 也不会自动缩回。设上限后，每次常规后台自动 checkpoint（PASSIVE，不阻塞读写）完成即可
 /// 自动把超限 `-wal` 裁回 64 MiB 以内，无需在运行期做阻塞式停摆回收。
 pub const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+/// 单连接页缓存上限（32 MiB，负值单位为 KiB）。
+///
+/// SQLite 默认仅约 2 MiB，对数百 MB 到数 GB 的历史请求库极易反复读盘；
+/// 本项目为单进程单连接，32 MiB 上限可控，既明显减轻报表/日志查询 I/O，也适合小内存主机。
+pub const DB_CACHE_SIZE_KIB: i64 = 32 * 1024;
 
 static QUERY_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -430,13 +435,17 @@ pub fn stored_schema_version(path: &Path) -> Option<i64> {
 ///     每次打开都要设。
 ///   - `journal_size_limit=67108864`（64 MiB）：限制 WAL 文件在常规自动 checkpoint 完成后的
 ///     最大保留体积，避免高并发冲高到数 GB 后长期不缩回；仍为连接级设置，每次打开都须写入。
+///   - `cache_size=-32768`（32 MiB）与 `temp_store=MEMORY`：提升大库索引与报表聚合的命中率，
+///     减少临时排序/分组落盘开销；连接级设置，每次打开都须写入。
 fn apply_pragmas(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(&format!(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA foreign_keys=ON;
          PRAGMA busy_timeout=5000;
-         PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES};"
+         PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES};
+         PRAGMA cache_size=-{DB_CACHE_SIZE_KIB};
+         PRAGMA temp_store=MEMORY;"
     ))
     .map_err(|error| format!("设置数据库 PRAGMA 失败: {error}"))
 }
@@ -512,6 +521,47 @@ pub(crate) mod test_temp {
             &self.path
         }
     }
+
+    /// 临时库 + 账号库 + 一条 workbuddy 账号：返回 (库守卫, 账号库, 账号 id)。
+    /// 守卫照旧要持有到用例结束。
+    pub fn store_with_account(label: &str) -> (TempDb, crate::server::core::account_store::AccountStore, String) {
+        let (db, guard) = TempDb::open(label);
+        let store = crate::server::core::account_store::AccountStore::with_db(Some(db));
+        let id = store
+            .add_account(
+                &serde_json::json!({ "auth": { "accessToken": "at" }, "account": { "uid": label } }),
+                None,
+                None,
+            )
+            .expect("临时账号应当能建起来")["id"]
+            .as_str()
+            .expect("公开形态应带 id")
+            .to_string();
+        (guard, store, id)
+    }
+
+    /// 模拟「别的请求正拿着账号库的锁」：锁在另一个线程上，直到 `release` 收到消息或 10 秒到点才放
+    /// （到点自动放，是为了被测的老做法不至于把用例挂死）。返回 (已持锁的信号, 放行的发送端,
+    /// 结束后回传「是不是被放行才放锁」的接收端)。
+    ///
+    /// 被测的调用要留在**本线程**：测试构建里账号的加密密钥是线程局部的
+    /// （`test_support::KEYS`），换到别的线程去查，记录解不开，分不清「在等锁」和「解密失败」。
+    pub fn hold_store_lock(
+        store: &crate::server::core::account_store::AccountStore,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<bool>) {
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let holder = store.clone();
+        std::thread::spawn(move || {
+            let held = holder.guard();
+            let _ = locked_tx.send(());
+            let released = release_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+            drop(held);
+            let _ = done_tx.send(released);
+        });
+        (locked_rx, release_tx, done_rx)
+    }
 }
 
 #[cfg(test)]
@@ -528,6 +578,18 @@ mod wal_tests {
             .expect("数据库句柄应可用")
             .expect("应能读出 journal_size_limit");
         assert_eq!(limit, WAL_SIZE_LIMIT_BYTES);
+
+        let cache_size: i64 = db
+            .with(|conn| conn.pragma_query_value(None, "cache_size", |row| row.get(0)))
+            .expect("数据库句柄应可用")
+            .expect("应能读出 cache_size");
+        assert_eq!(cache_size, -DB_CACHE_SIZE_KIB);
+
+        let temp_store: i64 = db
+            .with(|conn| conn.pragma_query_value(None, "temp_store", |row| row.get(0)))
+            .expect("数据库句柄应可用")
+            .expect("应能读出 temp_store");
+        assert_eq!(temp_store, 2);
 
         // 写入足够数据使 WAL 非空，并验证正常退出路径使用的 TRUNCATE checkpoint 能把 WAL 归零。
         let payload = "x".repeat(64 * 1024);

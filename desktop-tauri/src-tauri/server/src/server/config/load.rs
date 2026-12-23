@@ -175,6 +175,7 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
         routing,
         routing_profiles: routing_profiles::from_raw(&raw),
         compact_routes: compact_routes::from_raw(&raw),
+        safeguards: safeguards::from_raw(&raw),
         runtime_capacity: runtime_capacity::from_raw(&raw),
         title_routes: title_routes::from_raw(&raw),
         client_identification: client_identification::from_raw(&raw),
@@ -216,6 +217,10 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
         // 因为两者的默认值代价不同。
         cors_enabled: raw
             .get(KEY_CORS_ENABLED)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        quota_api_enabled: raw
+            .get(KEY_QUOTA_API_ENABLED)
             .and_then(Value::as_bool)
             .unwrap_or(false),
         // AI 助手配置：容忍度与 cline_upstream_headers 一致（逐项容错、

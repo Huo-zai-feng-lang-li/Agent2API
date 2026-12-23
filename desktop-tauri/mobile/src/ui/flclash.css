@@ -395,6 +395,21 @@ textarea {
   gap: 12px;
 }
 
+.fc-dashboard-header-btn {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fc-dashboard-header-btn:active {
+  opacity: 0.78;
+}
+
 .fc-dashboard-header-left {
   display: flex;
   align-items: center;
@@ -478,6 +493,27 @@ textarea {
   font-weight: 700;
   color: var(--fc-text-secondary);
   letter-spacing: 0.01em;
+}
+
+.fc-group-header-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: var(--fc-r-lg);
+  background: var(--fc-card);
+  color: var(--fc-text);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.fc-group-header-btn:active {
+  transform: scale(0.99);
+  background: var(--fc-block);
 }
 
 .fc-list-group {

@@ -14,6 +14,7 @@ pub enum Join {
 pub enum Action {
     #[default]
     Skip,
+    Deprioritize,
     Disable,
 }
 
@@ -35,6 +36,7 @@ pub enum Metric {
     Tokens,
     Requests,
     RateLimitHits,
+    TimeWindow,
 }
 
 impl Metric {
@@ -44,12 +46,41 @@ impl Metric {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Comparison {
     Lt,
     Lte,
+    #[default]
     Gte,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeScheduleMode {
+    #[default]
+    Exclude,
+    Allow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeRange {
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeSchedule {
+    #[serde(default)]
+    pub mode: TimeScheduleMode,
+    #[serde(default)]
+    pub days: Vec<u8>,
+    #[serde(default)]
+    pub ranges: Vec<TimeRange>,
+    #[serde(default)]
+    pub utc_offset_minutes: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,10 +122,14 @@ pub struct Condition {
     #[serde(default)]
     pub models: Vec<String>,
     pub metric: Metric,
+    #[serde(default)]
     pub comparison: Comparison,
+    #[serde(default)]
     pub threshold: f64,
     #[serde(default)]
     pub window: Option<Window>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<TimeSchedule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

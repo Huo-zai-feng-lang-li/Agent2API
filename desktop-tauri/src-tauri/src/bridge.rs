@@ -235,6 +235,7 @@ const BRIDGE_JS: &str = r#"
     saveAssistantImage: id => invoke('save_assistant_image', { id: String(id || '') }),
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
     saveModelTestImage: id => invoke('save_model_test_image', { id: String(id || '') }),
+    saveBase64File: (filename, contentBase64) => invoke('save_base64_file', { filename: String(filename || ''), contentBase64: String(contentBase64 || '') }),
 
     // ── 会话 ──
     getState: query => call('GET', '/api/session' + toQuery({
@@ -403,6 +404,8 @@ const BRIDGE_JS: &str = r#"
     getTitleRoutes: () => call('GET', '/api/models/title-routes'),
     saveTitleRoutes: payload => call('PUT', '/api/models/title-routes', payload),
     setModelState: payload => call('POST', '/api/models/state', payload),
+    setModelStatesBatch: payload => call('POST', '/api/models/state/batch', payload),
+    setAutoEnableNewModels: enabled => call('POST', '/api/models/auto-enable', { autoEnableNewModels: Boolean(enabled) }),
     addModelMapping: (alias, target, provider, reasoning, enabled, create, ownedBy) => call('POST', '/api/models/mappings', {
       alias, target, provider,
       ...(reasoning === undefined ? {} : { reasoning }),
@@ -438,6 +441,9 @@ const BRIDGE_JS: &str = r#"
     refreshFingerprintBank: () => call('POST', '/api/models/fingerprint/refresh', {}),
     generateFingerprintChallenges: payload => call('POST', '/api/models/fingerprint/challenges', payload || {}),
     analyzeFingerprint: payload => call('POST', '/api/models/fingerprint/analyze', payload || {}),
+    getFingerprintRecords: () => call('GET', '/api/models/fingerprint/records'),
+    saveFingerprintRecord: payload => call('POST', '/api/models/fingerprint/records', payload || {}),
+    deleteFingerprintRecord: payload => call('POST', '/api/models/fingerprint/records/delete', payload || {}),
 
     // ── 网关 API Key（多把）──
     getKeys: () => call('GET', '/api/keys'),
@@ -485,13 +491,15 @@ const BRIDGE_JS: &str = r#"
     getRoutingParallel: () => call('GET', '/api/routing/parallel'),
     saveRoutingParallel: payload => call('PUT', '/api/routing/parallel', payload),
     getRoutingConfig: () => call('GET', '/api/routing'),
-    getRoutingWorkspace: model => call('GET', '/api/routing/workspace' + toQuery({ model })),
+    getRoutingWorkspace: (model, options) => call('GET', '/api/routing/workspace' + toQuery({ model, rev: options && options.rev })),
     saveRoutingProfile: payload => call('PUT', '/api/routing/profile', payload || {}),
     getRoutingGroups: () => call('GET', '/api/routing/groups'),
     saveRoutingGroup: payload => call('PUT', '/api/routing/groups', payload),
     previewRouting: payload => call('POST', '/api/routing/preview', payload),
     getRoutingSticky: model => call('GET', '/api/routing/sticky' + toQuery({ model })),
     clearRoutingSticky: payload => call('POST', '/api/routing/sticky/clear', payload || {}),
+    getRoutingStickyCandidates: id => call('GET', '/api/routing/sticky/candidates' + toQuery({ id })),
+    rebindRoutingSticky: payload => call('POST', '/api/routing/sticky/rebind', payload || {}),
     getRoutingReplays: query => call('GET', '/api/routing/replays' + toQuery(query)),
     getRoutingFlow: query => call('GET', '/api/routing/flow' + toQuery(query)),
     getRoutingTrace: query => call('GET', '/api/routing/trace' + toQuery(query)),
@@ -622,6 +630,7 @@ const BRIDGE_JS: &str = r#"
     pickAgentConfigFile: defaultPath => invoke('pick_agent_config_file', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
     pickDesktopClient: defaultPath => invoke('pick_desktop_client', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
     pickBunExecutable: defaultPath => invoke('pick_bun_executable', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
+    readLocalDesktopCredentials: provider => invoke('read_local_desktop_credentials', { provider: String(provider || '') }),
 
     // ── 积分 / 签到 ──
     getUsage: () => call('GET', '/api/usage'),
@@ -653,6 +662,11 @@ const BRIDGE_JS: &str = r#"
       '/api/accounts/checkin',
       typeof arg === 'string' ? { id: arg } : (arg && typeof arg === 'object' ? arg : {}),
     ),
+    // 叫停正在跑的手动批量签到；回 `{ cancelled }`。
+    stopCheckinAll: () => call('POST', '/api/accounts/checkin/cancel', {}),
+    // 起一轮后台的手动批量签到（立刻回状态，不等跑完）与它的状态（进度 / 结果）。
+    startCheckinAll: arg => call('POST', '/api/accounts/checkin/start', arg && typeof arg === 'object' ? arg : {}),
+    getCheckinStatus: () => call('GET', '/api/accounts/checkin/status'),
     getCampaignRewards: id =>
       call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns'),
     claimCampaignReward: (id, campaignId) =>
@@ -861,6 +875,8 @@ const BRIDGE_JS: &str = r#"
     // 最近一次「检查更新」的结果（定时任务写入；app.js 轮询它亮侧栏徽标）
     getUpdateStatus: () => call('GET', '/api/update/status'),
     getAdvertisements: () => call('GET', '/api/advertisements'),
+    getActiveVoucher: () => call('GET', '/api/vouchers/active'),
+    claimVoucher: (campaignId) => call('POST', '/api/vouchers/claim', { campaignId: campaignId || '' }),
     // 「软件更新」的出网线路：null = 直连。更新面板「检查更新」左侧的下拉读写
     // （检查与下载安装包都走它，后端出口候选的第一优先级）
     getUpdateProxy: () => call('GET', '/api/update/proxy'),
@@ -962,6 +978,10 @@ const BRIDGE_JS: &str = r#"
     getCors: () => call('GET', '/api/cors'),
     saveCors: enabled => call('PUT', '/api/cors', { corsEnabled: enabled === true }),
 
+    // ── 额度快照只读接口（GET /v1/quota，默认关）──
+    getQuotaApi: () => call('GET', '/api/quota'),
+    saveQuotaApi: enabled => call('PUT', '/api/quota', { quotaApiEnabled: enabled === true }),
+
     // ── 机器人校验（两端各一个开关）与面板账户（设置页「账户」分类）──
     // 与 web_shim.rs 的同名方法逐字同形。此前这组只存在于网页桥：桌面端
     // 读不到 `getCaptchaSetting`，设置页那张开关一直是置灰的（这也是它后来
@@ -984,6 +1004,17 @@ const BRIDGE_JS: &str = r#"
         oldPassword: String(oldPassword || ''),
         newPassword: String(newPassword || ''),
       }),
+    changePanelUsername: (currentPassword, newUsername) =>
+      call('POST', '/api/panel/change-username', {
+        currentPassword: String(currentPassword || ''),
+        newUsername: String(newUsername || ''),
+      }),
+    getIpBlacklist: () => call('GET', '/api/panel/ip-blacklist'),
+    saveIpBlacklistSettings: payload =>
+      call('PUT', '/api/panel/ip-blacklist/settings', payload || {}),
+    banIpAddress: payload => call('POST', '/api/panel/ip-blacklist/ban', payload || {}),
+    unbanIpAddress: ip => call('POST', '/api/panel/ip-blacklist/unban', { ip: String(ip || '') }),
+    clearIpBlacklist: () => call('POST', '/api/panel/ip-blacklist/clear', {}),
 
     // ── models.dev 模型元数据（能力位与逐模型思考档位）──
     // 与 web_shim.rs 的同名方法逐字同形（桌面壳走 Tauri IPC，网页端走同源
@@ -1141,6 +1172,10 @@ const BRIDGE_JS: &str = r#"
     getImageCompress: () => call('GET', '/api/image-compress'),
     saveImageCompress: patch => call('PUT', '/api/image-compress', patch),
 
+    // ── Claude Code Auto mode 服务器端安全检查（设置页「网关 → Claude Code 自动模式安全检查」）──
+    getSafeguards: () => call('GET', '/api/safeguards'),
+    saveSafeguards: patch => call('PUT', '/api/safeguards', patch),
+
     // ── 余额自动查询调度策略（设置页「网关 → 余额自动查询调度」与账号页快捷弹窗）──
     getUsageSchedule: () => call('GET', '/api/usage-schedule'),
     saveUsageSchedule: patch => call('PUT', '/api/usage-schedule', patch),
@@ -1154,7 +1189,7 @@ const BRIDGE_JS: &str = r#"
     // ── 调试模式（设置页「通用 → 调试模式」）──
     // 开关存配置（debugMode）：开启后转发层把上游原始报文（凭据类头已脱敏）
     // 落到统一库的 debug_traffic 表，请求日志页的「详情」列据此展示。
-    getDebug: () => call('GET', '/api/debug'),
+    getDebug: options => call('GET', options && options.lightweight ? '/api/debug?view=switch' : '/api/debug'),
     saveDebug: enabled => call('PUT', '/api/debug', { debugMode: enabled }),
     // 按 id 取一条请求的原始报文（列表接口不返回报文，见后端 debug_api 的模块头）。
     // 找不到时后端给 404，前端据此显示「该请求没有保存原始报文」。
@@ -1329,6 +1364,9 @@ const BRIDGE_JS: &str = r#"
     getModelPricing: () => call('GET', '/api/model-pricing'),
     saveModelPricing: payload => call('PUT', '/api/model-pricing', payload || {}),
     refreshFxRate: () => call('POST', '/api/model-pricing/fx/refresh', {}),
+
+    // ── 设置页一次取齐配置 ──
+    getSettingsBootstrap: () => call('GET', '/api/settings/bootstrap'),
   };
   if (target) {
     const api = window.workbuddyDesktop;

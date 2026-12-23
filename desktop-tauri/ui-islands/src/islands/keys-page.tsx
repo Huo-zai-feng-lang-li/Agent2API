@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import {
   Badge,
@@ -940,10 +941,16 @@ function KeysPage() {
               accept(next)
               if (summary.failed === 0) {
                 toast(
-                  t('已批量更新 {n} 把 Key 的「{fields}」，其余配置保持原值', {
-                    n: summary.updated,
-                    fields: summary.fields.join(t('、')),
-                  }),
+                  summary.skipped && summary.skipped > 0
+                    ? t('已批量更新 {n} 把 Key 的「{fields}」，跳过 {skip} 把无变更 Key', {
+                        n: summary.updated,
+                        fields: summary.fields.join(t('、')),
+                        skip: summary.skipped,
+                      })
+                    : t('已批量更新 {n} 把 Key 的「{fields}」，其余配置保持原值', {
+                        n: summary.updated,
+                        fields: summary.fields.join(t('、')),
+                      }),
                 )
               }
             }}
@@ -973,7 +980,11 @@ function mount(): void {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  createRoot(section).render(<KeysPage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='KeysPage'>
+      <KeysPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('keys', SECTION, mount)

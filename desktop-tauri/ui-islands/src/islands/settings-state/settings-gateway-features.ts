@@ -3,6 +3,7 @@ import { privacyStateFrom, type PrivacyPatch, type PrivacyPreviewResult } from '
 import { sanitizeStateFrom, type SanitizePatch } from '../settings-sanitize-model'
 import { t } from '../../i18n'
 import type { ModelsDevPanelState } from './settings-types'
+import { consumeBootstrapSection, markBootstrapSectionConsumed } from './settings-bootstrap'
 import { beginBusy, endBusy, getBusyScope, getSnapshot, publish, repaint } from './settings-store'
 
 /* ─── 调试模式 / 指纹脱敏 ── */
@@ -17,32 +18,42 @@ export function renderDebug(data?: unknown): void {
     publish({ debug: { ...getSnapshot().debug, status: 'unavailable' } })
     return
   }
-  const count = Number(record.count)
-  const limit = Number(record.limit)
+  const previous = getSnapshot().debug
+  const hasCount = record.count !== undefined && record.count !== null
+  const hasLimit = record.limit !== undefined && record.limit !== null
+  const count = hasCount ? Number(record.count) : Number.NaN
+  const limit = hasLimit ? Number(record.limit) : Number.NaN
   publish({
     debug: {
       status: 'ready',
       on: record.debugMode,
-      count: Number.isInteger(count) ? count : null,
-      limit: Number.isInteger(limit) ? limit : null,
+      count: hasCount ? (Number.isInteger(count) ? count : null) : previous.count,
+      limit: hasLimit ? (Number.isInteger(limit) ? limit : null) : previous.limit,
     },
   })
 }
 
-async function readDebug(): Promise<void> {
+async function readDebug(useBootstrap = false, lightweight = false): Promise<void> {
   const revision = ++debugRevision
   try {
-    const data = await shared().workbuddyDesktop?.getDebug()
+    const fetchDebug = () => (lightweight
+      ? shared().workbuddyDesktop?.getDebug({ lightweight: true })
+      : shared().workbuddyDesktop?.getDebug())
+    const data = useBootstrap
+      ? await consumeBootstrapSection('debug', fetchDebug)
+      : await fetchDebug()
     if (revision === debugRevision) renderDebug(data ?? null)
   } catch (error) {
     if (revision !== debugRevision) return
     console.warn('读取调试模式设置失败:', errorMessage(error))
-    renderDebug(null)
+    if (!lightweight || getSnapshot().debug.status !== 'ready') {
+      renderDebug(null)
+    }
   }
 }
 
-export async function loadDebug(): Promise<void> {
-  if (getBusyScope() !== 'debug') await readDebug()
+export async function loadDebug(options?: { lightweight?: boolean }): Promise<void> {
+  if (getBusyScope() !== 'debug') await readDebug(true, options?.lightweight === true)
 }
 
 export async function saveDebug(next: boolean): Promise<void> {
@@ -77,7 +88,7 @@ export function renderSanitize(data?: unknown): void {
 
 export async function loadSanitize(): Promise<void> {
   try {
-    renderSanitize(await shared().workbuddyDesktop?.getSanitize())
+    renderSanitize(await consumeBootstrapSection('sanitize', () => shared().workbuddyDesktop?.getSanitize()))
   } catch (error) {
     console.warn('读取关键词替换设置失败:', errorMessage(error))
     renderSanitize(null)
@@ -125,7 +136,7 @@ export function renderPrivacy(data?: unknown): void {
 
 export async function loadPrivacy(): Promise<void> {
   try {
-    renderPrivacy(await shared().workbuddyDesktop?.getPrivacy?.())
+    renderPrivacy(await consumeBootstrapSection('privacy', () => shared().workbuddyDesktop?.getPrivacy?.()))
   } catch (error) {
     console.warn('读取隐私脱敏设置失败:', errorMessage(error))
     renderPrivacy(null)
@@ -133,6 +144,7 @@ export async function loadPrivacy(): Promise<void> {
 }
 
 export async function refreshPrivacy(): Promise<void> {
+  markBootstrapSectionConsumed('privacy')
   await loadPrivacy()
   toast(t('隐私脱敏设置已刷新'))
 }
@@ -196,7 +208,7 @@ export function renderDeveloperRoleCompat(data?: unknown): void {
 
 export async function loadDeveloperRoleCompat(): Promise<void> {
   try {
-    renderDeveloperRoleCompat(await shared().workbuddyDesktop?.getDeveloperRoleCompat())
+    renderDeveloperRoleCompat(await consumeBootstrapSection('developerRoleCompat', () => shared().workbuddyDesktop?.getDeveloperRoleCompat()))
   } catch (error) {
     console.warn('读取开发者角色兼容设置失败:', errorMessage(error))
     renderDeveloperRoleCompat(null)
@@ -233,7 +245,7 @@ export function renderReasoningCollapse(data?: unknown): void {
 
 export async function loadReasoningCollapse(): Promise<void> {
   try {
-    renderReasoningCollapse(await shared().workbuddyDesktop?.getReasoningCollapse())
+    renderReasoningCollapse(await consumeBootstrapSection('reasoningCollapse', () => shared().workbuddyDesktop?.getReasoningCollapse()))
   } catch (error) {
     console.warn('读取第三方模型回答完自动折叠过程设置失败:', errorMessage(error))
     renderReasoningCollapse(null)
@@ -333,7 +345,7 @@ export function renderCors(data?: unknown): void {
 
 export async function loadCors(): Promise<void> {
   try {
-    renderCors(await shared().workbuddyDesktop?.getCors())
+    renderCors(await consumeBootstrapSection('cors', () => shared().workbuddyDesktop?.getCors()))
   } catch (error) {
     console.warn('读取网关跨域访问设置失败:', errorMessage(error))
     renderCors(null)
@@ -351,6 +363,43 @@ export async function saveCors(next: boolean): Promise<void> {
   } catch (error) {
     toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
     await loadCors() // 回滚到后端的真实值
+  } finally {
+    endBusy()
+  }
+}
+
+/* ─── 额度快照只读接口（GET /v1/quota，默认关）── */
+
+export function renderQuotaApi(data?: unknown): void {
+  if (data === undefined) return
+  if (!data || typeof data !== 'object') {
+    publish({ quotaApi: { status: 'unavailable', on: false } })
+    return
+  }
+  const record = data as Record<string, unknown>
+  publish({ quotaApi: { status: 'ready', on: record.quotaApiEnabled === true } })
+}
+
+export async function loadQuotaApi(): Promise<void> {
+  try {
+    renderQuotaApi(await consumeBootstrapSection('quotaApi', () => shared().workbuddyDesktop?.getQuotaApi()))
+  } catch (error) {
+    console.warn('读取额度快照只读接口设置失败:', errorMessage(error))
+    renderQuotaApi(null)
+  }
+}
+
+export async function saveQuotaApi(next: boolean): Promise<void> {
+  if (getBusyScope()) { repaint(); return }
+  beginBusy('quotaApi')
+  publish({ quotaApi: { status: 'ready', on: next } })
+  try {
+    const saved = await shared().workbuddyDesktop?.saveQuotaApi(next)
+    renderQuotaApi(saved)
+    toast(next ? t('额度快照只读接口已开启') : t('已关闭额度快照只读接口'))
+  } catch (error) {
+    toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
+    await loadQuotaApi()
   } finally {
     endBusy()
   }
@@ -377,7 +426,7 @@ function modelsDevState(state: ModelsDevState | null | undefined): ModelsDevPane
 
 export async function loadModelsDev(): Promise<void> {
   try {
-    const state = await shared().workbuddyDesktop?.getModelsDev?.()
+    const state = await consumeBootstrapSection('modelsMetadata', () => shared().workbuddyDesktop?.getModelsDev?.())
     publish({ modelsDev: modelsDevState(state) })
   } catch (error) {
     publish({ modelsDev: { ...getSnapshot().modelsDev, status: 'unavailable' } })
@@ -434,26 +483,37 @@ export async function refreshModelsDev(): Promise<void> {
 
 
 export async function refreshDebug(): Promise<void> {
+  markBootstrapSectionConsumed('debug')
   await loadDebug()
   toast(t('调试模式设置已刷新'))
 }
 
 export async function refreshSanitize(): Promise<void> {
+  markBootstrapSectionConsumed('sanitize')
   await loadSanitize()
   toast(t('关键词替换设置已刷新'))
 }
 
 export async function refreshDeveloperRoleCompat(): Promise<void> {
+  markBootstrapSectionConsumed('developerRoleCompat')
   await loadDeveloperRoleCompat()
   toast(t('开发者角色兼容设置已刷新'))
 }
 
 export async function refreshReasoningCollapse(): Promise<void> {
+  markBootstrapSectionConsumed('reasoningCollapse')
   await loadReasoningCollapse()
   toast(t('第三方模型回答完自动折叠过程设置已刷新'))
 }
 
 export async function refreshCors(): Promise<void> {
+  markBootstrapSectionConsumed('cors')
   await loadCors()
   toast(t('网关跨域访问设置已刷新'))
+}
+
+export async function refreshQuotaApi(): Promise<void> {
+  markBootstrapSectionConsumed('quotaApi')
+  await loadQuotaApi()
+  toast(t('额度快照只读接口设置已刷新'))
 }

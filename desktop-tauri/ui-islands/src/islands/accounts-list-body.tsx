@@ -3,7 +3,7 @@ import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/rea
 import { TableBody, TableCell, TableRow } from '@ui'
 import { providerOf, supportsCreditDetail, supportsUsage, type AccountGroup } from './accounts-domain'
 import { GroupBandRow } from './accounts-panels'
-import type { AccountRecord } from './accounts-shared'
+import { shared, type AccountRecord } from './accounts-shared'
 import { getStore, setVisibleUsageIds } from './accounts-store'
 import { usageEntryOf } from './accounts-usage-cache'
 import { groupWindows, usageWindows } from './accounts-usage-windows-data'
@@ -196,16 +196,24 @@ export function AccountsListBody(props: AccountsBodyProps) {
       key: account.id, group, account, rank: ranks.get(account.id) || 1,
     })))]
   }), [groups, byProvider, collapsed, ranks])
-  // 窄屏表格会切成卡片布局，行高由列项换行决定且带 margin，无法用桌面公式估算；
-  // 虚拟化在卡片布局下会让占位高度和真实行高脱节，直接整表渲染交给浏览器滚动。
-  const virtual = continuous && total > 50 && !narrowViewport
+  // 常规 50 条分页直接原生渲染（避免合并边框表格在虚拟滚动下出现高度漂移与空白）；
+  // 连续滚动模式或超大分页（>80 项）再启用虚拟滚动。窄屏表格会切成卡片布局，行高由
+  // 列项换行决定且带 margin，无法用桌面公式估算；虚拟化在卡片布局下会让占位高度和
+  // 真实行高脱节，直接整表渲染交给浏览器滚动。
+  const virtual = (continuous ? items.length > 50 : items.length > 80) && !narrowViewport
   const estimates = React.useMemo(
     () => items.map(item => item.account ? estimateAccountRowHeight(item.account) : GROUP_BAND_HEIGHT),
     [items],
   )
   const getItemKey = React.useCallback((index: number) => items[index]?.key ?? index, [items])
   const estimateSize = React.useCallback((index: number) => estimates[index] ?? GROUP_BAND_HEIGHT, [estimates])
-  const measureRow = React.useCallback((element: Element) => element.getBoundingClientRect().height, [])
+  const measureRow = React.useCallback((element: Element) => {
+    const height = element.getBoundingClientRect().height
+    if (height > 0) return height
+    const raw = element.getAttribute('data-index')
+    const index = raw !== null ? Number(raw) : -1
+    return estimates[index] ?? GROUP_BAND_HEIGHT
+  }, [estimates])
   const [headerHeight, setHeaderHeight] = React.useState(32)
   // 吸顶表头会盖住滚动视口顶部 headerHeight 的区域；落在表头后方的整行仍然
   // 算“视口上方”，高度变化时补偿 scrollTop，避免它把下方可见内容整体推走。
@@ -223,7 +231,10 @@ export function AccountsListBody(props: AccountsBodyProps) {
   React.useLayoutEffect(() => {
     const header = scrollHost?.querySelector('thead')
     if (!header) return
-    const resize = () => setHeaderHeight(header.getBoundingClientRect().height)
+    const resize = () => {
+      const next = header.getBoundingClientRect().height
+      if (next > 0) setHeaderHeight(next)
+    }
     resize()
     const observer = new ResizeObserver(resize)
     observer.observe(header)
@@ -290,7 +301,7 @@ export function AccountsListBody(props: AccountsBodyProps) {
     getItemKey,
     rangeExtractor,
     measureElement: measureRow,
-    overscan: 6,
+    overscan: 12,
     scrollMargin: headerHeight,
     scrollPaddingStart: headerHeight,
     enabled: virtual,
@@ -341,8 +352,29 @@ export function AccountsListBody(props: AccountsBodyProps) {
     }
   }, [items, estimates, virtual, virtualizer, scrollRef, headerHeight])
   const visible: VisibleItem[] = virtual ? virtualizer.getVirtualItems() : items.map((item, index) => ({ key: item.key, index, start: 0, end: 0, size: 0 }))
+  const visibleKey = visible.map(item => item.key).join('|')
   const headings = React.useMemo(() => new Map(items.flatMap((item, index) => !item.account ? [[item.group.provider, index] as const] : [])), [items])
   const last = visible.at(-1)
+  React.useLayoutEffect(() => {
+    // @tanstack/virtual-core 在滚动中会跳过 measureElement，且 Chromium 对 border-collapse
+    // 表格的 <tr> ResizeObserver 不可靠；这里在可视项变化及滚动停止时主动同步实测行高。
+    if (!virtual) return
+    const host = scrollRef.current
+    if (!host) return
+    const rows = host.querySelectorAll<HTMLTableRowElement>('tr[data-index]')
+    for (const row of rows) {
+      const raw = row.getAttribute('data-index')
+      if (raw === null) continue
+      const index = Number(raw)
+      if (!Number.isInteger(index) || index < 0 || index >= items.length) continue
+      const height = row.getBoundingClientRect().height
+      if (height <= 0) continue
+      const cached = virtualizer.measurementsCache[index]?.size
+      if (cached === undefined || Math.abs(cached - height) > 0.5) {
+        virtualizer.resizeItem(index, height)
+      }
+    }
+  }, [virtual, visibleKey, virtualizer.isScrolling, items.length, scrollRef, virtualizer])
   React.useEffect(() => {
     if (loading || !continuous || accounts.length >= total) return
     if (virtual) {
@@ -359,17 +391,25 @@ export function AccountsListBody(props: AccountsBodyProps) {
     return () => host.removeEventListener('scroll', check)
   }, [loading, continuous, accounts.length, total, virtual, last?.index, items.length, loadMore, scrollRef])
   React.useLayoutEffect(() => {
+    const page = shared().wbApp?.currentPage
+    if (document.hidden || (page && page !== 'accounts')) return
     const ids: string[] = []
     for (const item of visible) {
       const row = items[item.index]
       if (row?.account) ids.push(row.account.id)
     }
-    if (JSON.stringify(ids) !== JSON.stringify(getStore().visibleUsageIds)) {
+    const previous = getStore().visibleUsageIds
+    const sameIds = previous.length === ids.length && previous.every((id, idx) => id === ids[idx])
+    if (!sameIds) {
       setVisibleUsageIds(ids)
-      const timer = window.setTimeout(() => { void syncBalancesSnapshot() }, 150)
+      const timer = window.setTimeout(() => {
+        const activePage = shared().wbApp?.currentPage
+        if (document.hidden || (activePage && activePage !== 'accounts')) return
+        void syncBalancesSnapshot()
+      }, 250)
       return () => window.clearTimeout(timer)
     }
-  }, [visible.map(item => item.key).join('|')])
+  }, [visibleKey])
   const top = virtual ? Math.max(0, (visible[0]?.start || headerHeight) - headerHeight) : 0
   const bottom = virtual ? Math.max(0, virtualizer.getTotalSize() + headerHeight - (last?.end || headerHeight)) : 0
   const sections: Array<{ group: AccountGroup; rows: typeof visible; gap: number }> = []

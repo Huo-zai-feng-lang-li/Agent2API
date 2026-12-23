@@ -36,6 +36,7 @@
 // 「Agent」页：本机 AI 客户端配置接管（列表 / 保存 / 写入 / 预览 / 还原 / 导入）
 pub mod agents;
 pub mod advertisements;
+pub mod vouchers;
 pub mod docs;
 pub mod agent_resources;
 pub(crate) mod capacity_admission;
@@ -61,6 +62,7 @@ pub mod assistant_images;
 // 本机接入的管理面，以及对外运行时端点（Skill / MCP / REST）。上游配置与
 // 编排在 `core::tool_services`，见那两个文件模块头
 pub mod tools;
+pub mod tts;
 pub mod tools_custom;
 pub mod tool_runtime;
 pub mod tool_image_admin;
@@ -75,6 +77,7 @@ pub mod auto_checkin;
 // 判据与执行链在 `core::upstream::continuation`，这里只是那两个数的读写入口；
 // 独立成文件而不是塞进 config_api —— 理由见该模块头。
 pub mod auto_continue;
+pub mod safeguards;
 pub mod billing;
 pub mod branding;
 pub mod captcha;
@@ -108,6 +111,7 @@ pub mod growth_schedule;
 // 网关面（`/v1/*`）跨域访问开关：`GET/PUT /api/cors`（与 `/api/sanitize`
 // 同形的单开关端点，见该文件模块头）
 pub mod cors;
+pub mod quota;
 // 自定义提供商的管理接口（新建时顺带创建首个账号；存储与账号接入见
 // `core::custom_providers` 与 `core::account_store::custom_accounts`）
 pub mod custom_providers;
@@ -217,6 +221,7 @@ pub mod task_jobs;
 pub mod task_plugins;
 pub mod local_collectors;
 pub mod session;
+pub mod settings_bootstrap;
 // 侧边栏布局（GET/PUT /api/sidebar-layout）：桌面壳与网页端两个 origin
 // 共享同一份菜单布局，见该文件模块头
 pub mod sidebar_layout;

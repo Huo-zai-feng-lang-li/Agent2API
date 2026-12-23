@@ -145,6 +145,93 @@ pub(super) enum SelectOutcome {
     },
 }
 
+/// 读取某提供商对应模型在目录中声明的有效上下文上限（`maxInputTokens`；未知或无效返回 `None`）。
+pub(super) fn declared_max_input_tokens(provider: &str, model: &str) -> Option<u64> {
+    if provider.is_empty() || model.is_empty() {
+        return None;
+    }
+    let item = crate::server::core::routing_groups::catalog_model(provider, model)?;
+    crate::server::core::capability::effective(&item)
+        .get("maxInputTokens")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+}
+
+/// 读取本次尝试目标对应模型的有效上下文上限（先查上游真名，缺失时回落请求名）。
+pub(super) fn declared_max_input_tokens_for_target(
+    target: &RouteTarget,
+    keys: &routing::CooldownKeys<'_>,
+) -> Option<u64> {
+    let wire = target
+        .account
+        .as_ref()
+        .map(|account| keys.for_account(account))
+        .unwrap_or_else(|| keys.for_provider(&target.provider));
+    declared_max_input_tokens(&target.provider, &wire)
+        .or_else(|| {
+            let req = keys.request_model();
+            (!req.eq_ignore_ascii_case(&wire))
+                .then(|| declared_max_input_tokens(&target.provider, req))
+                .flatten()
+        })
+}
+
+/// 上下文超限顺延重排：不硬过滤任何候选（反代元数据可能不准或缺失），仅按声明窗口分三档稳定排序：
+///   0. 声明窗口严格大于 `floor`：按窗口从大到小排，同值保持原路由顺序；
+///   1. 未声明窗口（`None`）：保持原路由顺序；
+///   2. 声明窗口 `<= floor`：兜底放在最后（按窗口从大到小），防止目录标低导致误杀。
+/// 并发/速率已满的队尾条目保持在队尾不变。
+fn rerank_for_context_failover_with<F>(ordered: &mut [routing::PlanEntry], floor: u64, mut lookup: F)
+where
+    F: FnMut(&routing::PlanEntry) -> Option<u64>,
+{
+    let caps: Vec<Option<u64>> = ordered.iter().map(&mut lookup).collect();
+    let mut indices: Vec<usize> = (0..ordered.len()).collect();
+    indices.sort_by_key(|&idx| {
+        let entry = &ordered[idx];
+        let busy = entry.state == "concurrency" || entry.state == "rate-limit";
+        let (tier, rev_cap) = match caps[idx] {
+            Some(v) if v > floor => (0u8, std::cmp::Reverse(v)),
+            None => (1u8, std::cmp::Reverse(0)),
+            Some(v) => (2u8, std::cmp::Reverse(v)),
+        };
+        (busy, tier, rev_cap)
+    });
+    let reordered: Vec<routing::PlanEntry> = indices
+        .iter()
+        .map(|&idx| {
+            let mut entry = ordered[idx].clone();
+            if let Some(v) = caps[idx] {
+                if v > floor && entry.state == "usable" {
+                    entry.reason = format!("{}；上下文超限顺延，优先尝试更大窗口（{}）", entry.reason, v);
+                }
+            }
+            entry
+        })
+        .collect();
+    ordered.clone_from_slice(&reordered);
+}
+
+fn rerank_for_context_failover(
+    ordered: &mut [routing::PlanEntry],
+    keys: &routing::CooldownKeys<'_>,
+    floor: u64,
+) {
+    let mut cache: HashMap<(String, String), Option<u64>> = HashMap::new();
+    rerank_for_context_failover_with(ordered, floor, |entry| {
+        let wire = keys.for_account(&entry.account);
+        let cache_key = (entry.provider.clone(), wire.clone());
+        *cache.entry(cache_key).or_insert_with(|| {
+            declared_max_input_tokens(&entry.provider, &wire).or_else(|| {
+                let req = keys.request_model();
+                (!req.eq_ignore_ascii_case(&wire))
+                    .then(|| declared_max_input_tokens(&entry.provider, req))
+                    .flatten()
+            })
+        })
+    });
+}
+
 pub(super) async fn select_target_account(
     service: &UpstreamService,
     providers: &[&str],
@@ -153,6 +240,7 @@ pub(super) async fn select_target_account(
     pinned: Option<&str>,
     conv_key: &str,
     request_routing: &super::route_context::RequestRouting,
+    context_failover_floor: Option<u64>,
 ) -> Result<SelectOutcome, GatewayError> {
     let service = service.clone();
     let providers: Vec<String> = providers.iter().map(|id| id.to_string()).collect();
@@ -164,7 +252,7 @@ pub(super) async fn select_target_account(
     crate::server::core::blocking::run(move || {
         let providers: Vec<&str> = providers.iter().map(String::as_str).collect();
         select_target_account_sync(&service, &providers, &routing::CooldownKeys::new(&model),
-            &tried_ids, pinned.as_deref(), &conv_key, &request_routing)
+            &tried_ids, pinned.as_deref(), &conv_key, &request_routing, context_failover_floor)
     }).await?
 }
 
@@ -176,6 +264,7 @@ fn select_target_account_sync(
     pinned: Option<&str>,
     conv_key: &str,
     request_routing: &super::route_context::RequestRouting,
+    context_failover_floor: Option<u64>,
 ) -> Result<SelectOutcome, GatewayError> {
     let accounts = scoped_accounts(service, providers, keys.request_model(), pinned, Some(request_routing));
     if accounts.is_empty() && request_routing.strict_vision {
@@ -234,7 +323,7 @@ fn select_target_account_sync(
 
     // 限制器软跳过的候选先剔除（余额不足 / Token 限额，见 `filter_limiter_blocked`），
     // 三级选择共用
-    let (candidates, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, pinned);
+    let LimiterRouteFilter { candidates, blocked_ids: balance_blocked_ids, blocked_reasons: limiter_reasons, deprioritized: limiter_deprioritized } = filter_limiter_blocked(&accounts, keys, pinned);
 
     // 在途计数快照取一次（锁是纳秒级的内存操作，见 connections.rs）：
     // 第一级与第二级共用同一份，两级看到的「谁在忙」是同一时刻的事实。
@@ -305,6 +394,8 @@ fn select_target_account_sync(
             resting: &snap.resting,
             open: &snap.open,
             limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
@@ -327,6 +418,8 @@ fn select_target_account_sync(
                 resting: &snap.resting,
                 open: &snap.open,
                 limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
@@ -335,7 +428,13 @@ fn select_target_account_sync(
             },
         );
     }
+    if let Some(floor) = context_failover_floor {
+        rerank_for_context_failover(&mut plan.ordered, keys, floor);
+    }
     let mut decision = decision_json(&plan, &settings, now);
+    if let Some(floor) = context_failover_floor {
+        decision["contextFailoverFloor"] = json!(floor);
+    }
     decision["scope"] = Value::String(request_routing.scope.clone());
     decision["configSnapshot"] = request_routing.json();
     if let Some(blocked) = decision.get_mut("blocked").and_then(Value::as_array_mut) {
@@ -574,7 +673,7 @@ fn plan_parallel_candidates_sync(
             decision: json!({}),
         };
     }
-    let (candidates_pool, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, None);
+    let LimiterRouteFilter { candidates: candidates_pool, blocked_ids: balance_blocked_ids, blocked_reasons: limiter_reasons, deprioritized: limiter_deprioritized } = filter_limiter_blocked(&accounts, keys, None);
     let counts = request_connection_counts(service, excluded_ids, request_routing.group.is_some());
     let rpm_used = service.rate_limiter().used_snapshot();
     let now = logging::now_ms();
@@ -612,6 +711,8 @@ fn plan_parallel_candidates_sync(
             resting: &snap.resting,
             open: &snap.open,
             limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
@@ -638,6 +739,8 @@ fn plan_parallel_candidates_sync(
                 resting: &snap.resting,
                 open: &snap.open,
                 limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
@@ -983,13 +1086,25 @@ pub(super) fn pick_next_account(
     pinned: Option<&str>,
     request_routing: &super::route_context::RequestRouting,
 ) -> Option<Value> {
+    pick_next_account_with_floor(service, providers, keys, tried_ids, pinned, request_routing, None)
+}
+
+pub(super) fn pick_next_account_with_floor(
+    service: &UpstreamService,
+    providers: &[&str],
+    keys: &routing::CooldownKeys<'_>,
+    tried_ids: &[String],
+    pinned: Option<&str>,
+    request_routing: &super::route_context::RequestRouting,
+    context_failover_floor: Option<u64>,
+) -> Option<Value> {
     if tried_ids.last().is_some_and(|last| !allows_route_skip(service, last)) {
         return None;
     }
     let accounts = scoped_accounts(service, providers, keys.request_model(), pinned, Some(request_routing));
     // 换号顺延与第一级选路同一份候选剔除：被限制器拦下的账号不会在 429 之后
     // 被当作「下一个」重新塞进来
-    let (candidates, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, pinned);
+    let LimiterRouteFilter { candidates, blocked_ids: balance_blocked_ids, blocked_reasons: limiter_reasons, deprioritized: limiter_deprioritized } = filter_limiter_blocked(&accounts, keys, pinned);
     let counts = request_connection_counts(service, tried_ids, request_routing.group.is_some());
     let rpm_used = service.rate_limiter().used_snapshot();
     let now = logging::now_ms();
@@ -1005,13 +1120,18 @@ pub(super) fn pick_next_account(
         resting: &snap.resting,
         open: &snap.open,
         limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
         cursor: None,
         provider_cursors: None,
         sticky_account: None,
         sticky_beats_order: settings.priority.sticky_beats_order(),
         rpm_used: Some(&rpm_used),
     };
-    let plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
+    let mut plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
+    if let Some(floor) = context_failover_floor {
+        rerank_for_context_failover(&mut plan.ordered, keys, floor);
+    }
     plan.ordered.into_iter().next().map(|entry| entry.account)
 }
 
@@ -1086,36 +1206,59 @@ fn summarize_blocked(plan: &routing::RoutePlan) -> Vec<String> {
 /// 把上游的拒绝原样带回来，与「限流中的账号仍会被钉住测试」同一取舍。
 /// 返回 `(剔除后的候选, 被剔除的账号 id 集合)`：调用方在「一个可试的都没有」时
 /// 用后者分辨 503 的原因（限制器拦截 vs 全禁用）。
+struct LimiterRouteFilter {
+    candidates: Vec<Value>,
+    blocked_ids: std::collections::HashSet<String>,
+    blocked_reasons: HashMap<String, (String, i64)>,
+    deprioritized: HashMap<String, (String, i64)>,
+}
+
 fn filter_limiter_blocked(
     accounts: &[Value],
     keys: &routing::CooldownKeys<'_>,
     pinned: Option<&str>,
-) -> (Vec<Value>, std::collections::HashSet<String>) {
+) -> LimiterRouteFilter {
     if pinned.is_some() {
-        return (accounts.to_vec(), Default::default());
+        return LimiterRouteFilter {
+            candidates: accounts.to_vec(),
+            blocked_ids: Default::default(),
+            blocked_reasons: Default::default(),
+            deprioritized: Default::default(),
+        };
     }
     let facts = crate::server::core::limiter::sources::facts();
     let counts = crate::server::core::limiter::counter::facts();
     let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let now = logging::now_ms();
-    let blocked_ids: std::collections::HashSet<String> = accounts
-        .iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
-            account, &keys.for_account(account), &facts, &counts, now, &mut free_cache,
-        ))
-        .map(crate::server::core::routing_groups::attempt_key)
-        .collect();
-    if blocked_ids.is_empty() {
-        return (accounts.to_vec(), blocked_ids);
+    let mut blocked_ids = std::collections::HashSet::new();
+    let mut blocked_reasons = HashMap::new();
+    let mut deprioritized = HashMap::new();
+    let mut candidates = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let key = crate::server::core::routing_groups::attempt_key(account);
+        let model = keys.for_account(account);
+        if let Some(info) = crate::server::core::limiter::evaluate::block_info_cached(
+            account, &model, &facts, &counts, now, &mut free_cache,
+        ) {
+            blocked_ids.insert(key.clone());
+            if !info.0.is_empty() || info.1 > 0 {
+                blocked_reasons.insert(key, info);
+            }
+            continue;
+        }
+        if let Some(info) = crate::server::core::limiter::evaluate::deprioritized_info_cached(
+            account, &model, &facts, &counts, now, &mut free_cache,
+        ) {
+            deprioritized.insert(key, info);
+        }
+        candidates.push(account.clone());
     }
-    let candidates = accounts
-        .iter()
-        .filter(|account| {
-            !blocked_ids.contains(&crate::server::core::routing_groups::attempt_key(account))
-        })
-        .cloned()
-        .collect();
-    (candidates, blocked_ids)
+    LimiterRouteFilter {
+        candidates,
+        blocked_ids,
+        blocked_reasons,
+        deprioritized,
+    }
 }
 
 /// 429 限额事件上报到运行日志（对照 Node 的 reportLimitEvent）。
@@ -1160,8 +1303,8 @@ pub(super) fn report_limit_event(
 
 #[cfg(test)]
 mod tests {
-    use super::earliest_limit_reset_at_in;
-    use crate::server::core::routing::CooldownKeys;
+    use super::{earliest_limit_reset_at_in, rerank_for_context_failover_with};
+    use crate::server::core::routing::{self, CooldownKeys};
     use serde_json::json;
 
     /// 造一条带限额冷却的账号记录（形状与 `mark_rate_limited` 落盘的一致）
@@ -1237,5 +1380,61 @@ mod tests {
             limited("d", "modelscope-intl", "m", now + 500_000),
         ];
         assert_eq!(earliest_limit_reset_at_in(&accounts, &keys, now), now + 120_000);
+    }
+
+    fn plan_entry(id: &str, provider: &str, state: &'static str) -> routing::PlanEntry {
+        routing::PlanEntry {
+            account: json!({ "id": id, "provider": provider }),
+            id: id.into(),
+            name: id.into(),
+            provider: provider.into(),
+            state,
+            reason: "顺序优先".into(),
+            reset_at: 0,
+        }
+    }
+
+    #[test]
+    fn context_failover_reranks_larger_window_first_then_unknown_then_smaller_and_keeps_busy_tail() {
+        let mut ordered = vec![
+            plan_entry("acc-small", "p-131k", "usable"),
+            plan_entry("acc-unknown-1", "p-unknown-1", "usable"),
+            plan_entry("acc-mid", "p-512k", "usable"),
+            plan_entry("acc-big", "p-1m", "usable"),
+            plan_entry("acc-unknown-2", "p-unknown-2", "usable"),
+            plan_entry("acc-busy-big", "p-2m-busy", "concurrency"),
+        ];
+        rerank_for_context_failover_with(&mut ordered, 272_000, |entry| match entry.provider.as_str() {
+            "p-131k" => Some(131_072),
+            "p-512k" => Some(524_288),
+            "p-1m" => Some(1_048_576),
+            "p-2m-busy" => Some(2_097_152),
+            _ => None,
+        });
+        let ids: Vec<&str> = ordered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "acc-big",
+                "acc-mid",
+                "acc-unknown-1",
+                "acc-unknown-2",
+                "acc-small",
+                "acc-busy-big",
+            ]
+        );
+        assert!(ordered[0].reason.contains("上下文超限顺延"));
+        assert!(!ordered[2].reason.contains("上下文超限顺延"));
+    }
+
+    #[test]
+    fn context_failover_preserves_original_order_when_windows_tie() {
+        let mut ordered = vec![
+            plan_entry("acc-a", "p-a", "usable"),
+            plan_entry("acc-b", "p-b", "usable"),
+        ];
+        rerank_for_context_failover_with(&mut ordered, 272_000, |_| Some(1_000_000));
+        let ids: Vec<&str> = ordered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["acc-a", "acc-b"]);
     }
 }

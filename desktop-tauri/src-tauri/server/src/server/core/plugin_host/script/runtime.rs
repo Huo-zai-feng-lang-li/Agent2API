@@ -42,6 +42,16 @@ pub fn registered_label(provider: &str) -> Option<String> {
     known_provider(provider).then(|| provider_label(provider))
 }
 
+/// 本机已安装脚本插件注册表中是否声明了指定提供商（不依赖推荐目录，也不要求进程当前正在运行）。
+pub fn installed_provider(provider: &str) -> bool {
+    super::storage::read().ok().is_some_and(|registry| {
+        registry.packages.iter().any(|package| {
+            package.providers.iter().any(|id| id == provider)
+                || package.provider_aliases.values().any(|id| id == provider)
+        })
+    })
+}
+
 pub fn known_provider(provider: &str) -> bool {
     super::catalog::label(provider).is_some()
         || super::storage::read().ok().is_some_and(|registry| {
@@ -52,13 +62,7 @@ pub fn known_provider(provider: &str) -> bool {
                 .any(|package| package.providers.iter().any(|id| id == provider))
         })
         || super::identities::shared_db()
-            .and_then(|db| super::identities::load_from_db(&db))
-            .is_some_and(|synced| {
-                synced
-                    .packages
-                    .values()
-                    .any(|record| record.aliases.values().any(|id| id == provider))
-            })
+            .is_some_and(|db| super::identities::has_synced_provider(&db, provider))
 }
 
 pub fn provider_state(provider: &str) -> Option<&'static str> {

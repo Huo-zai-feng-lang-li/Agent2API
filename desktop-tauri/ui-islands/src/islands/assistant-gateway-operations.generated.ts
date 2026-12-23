@@ -891,6 +891,20 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "get_local_collectors_id_export",
+    "method": "GET",
+    "path": "/api/local-collectors/{id}/export",
+    "label": "GET /api/local-collectors/{id}/export",
+    "scope": "local-collectors",
+    "risk": "read",
+    "pathParams": [
+      {
+        "name": "id",
+        "catchAll": false
+      }
+    ]
+  },
+  {
     "id": "get_logs_stats",
     "method": "GET",
     "path": "/api/logs/stats",
@@ -940,6 +954,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "method": "GET",
     "path": "/api/models/compact-routes",
     "label": "GET /api/models/compact-routes",
+    "scope": "models",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_models_fingerprint_records",
+    "method": "GET",
+    "path": "/api/models/fingerprint/records",
+    "label": "GET /api/models/fingerprint/records",
     "scope": "models",
     "risk": "read",
     "pathParams": []
@@ -1015,6 +1038,20 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "scope": "plugins",
     "risk": "read",
     "pathParams": []
+  },
+  {
+    "id": "get_plugins_id_export",
+    "method": "GET",
+    "path": "/api/plugins/{id}/export",
+    "label": "GET /api/plugins/{id}/export",
+    "scope": "plugins",
+    "risk": "read",
+    "pathParams": [
+      {
+        "name": "id",
+        "catchAll": false
+      }
+    ]
   },
   {
     "id": "get_plugins_permissions",
@@ -1179,6 +1216,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "get_quota",
+    "method": "GET",
+    "path": "/api/quota",
+    "label": "GET /api/quota",
+    "scope": "quota",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
     "id": "get_reasoning_collapse",
     "method": "GET",
     "path": "/api/reasoning-collapse",
@@ -1278,6 +1324,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "get_routing_sticky_candidates",
+    "method": "GET",
+    "path": "/api/routing/sticky/candidates",
+    "label": "GET /api/routing/sticky/candidates",
+    "scope": "routing",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
     "id": "get_routing_trace",
     "method": "GET",
     "path": "/api/routing/trace",
@@ -1301,6 +1356,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "path": "/api/routing/workspace",
     "label": "GET /api/routing/workspace",
     "scope": "routing",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_safeguards",
+    "method": "GET",
+    "path": "/api/safeguards",
+    "label": "GET /api/safeguards",
+    "scope": "safeguards",
     "risk": "read",
     "pathParams": []
   },
@@ -1443,6 +1507,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
         "catchAll": false
       }
     ]
+  },
+  {
+    "id": "get_settings_bootstrap",
+    "method": "GET",
+    "path": "/api/settings/bootstrap",
+    "label": "GET /api/settings/bootstrap",
+    "scope": "settings",
+    "risk": "read",
+    "pathParams": []
   },
   {
     "id": "get_sidebar_layout",
@@ -1589,6 +1662,20 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "method": "GET",
     "path": "/api/task-plugins/{id}/export",
     "label": "GET /api/task-plugins/{id}/export",
+    "scope": "task-plugins",
+    "risk": "read",
+    "pathParams": [
+      {
+        "name": "id",
+        "catchAll": false
+      }
+    ]
+  },
+  {
+    "id": "get_task_plugins_id_export_zip",
+    "method": "GET",
+    "path": "/api/task-plugins/{id}/export-zip",
+    "label": "GET /api/task-plugins/{id}/export-zip",
     "scope": "task-plugins",
     "risk": "read",
     "pathParams": [
@@ -1804,6 +1891,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "path": "/api/vision-compatibility",
     "label": "GET /api/vision-compatibility",
     "scope": "vision-compatibility",
+    "risk": "read",
+    "pathParams": []
+  },
+  {
+    "id": "get_vouchers_active",
+    "method": "GET",
+    "path": "/api/vouchers/active",
+    "label": "GET /api/vouchers/active",
+    "scope": "vouchers",
     "risk": "read",
     "pathParams": []
   },
@@ -2352,6 +2448,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_models_auto_enable",
+    "method": "POST",
+    "path": "/api/models/auto-enable",
+    "label": "POST /api/models/auto-enable",
+    "scope": "models",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "post_models_capabilities",
     "method": "POST",
     "path": "/api/models/capabilities",
@@ -2394,6 +2499,24 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "label": "POST /api/models/fingerprint/challenges",
     "scope": "models",
     "risk": "cost",
+    "pathParams": []
+  },
+  {
+    "id": "post_models_fingerprint_records",
+    "method": "POST",
+    "path": "/api/models/fingerprint/records",
+    "label": "POST /api/models/fingerprint/records",
+    "scope": "models",
+    "risk": "cost",
+    "pathParams": []
+  },
+  {
+    "id": "post_models_fingerprint_records_delete",
+    "method": "POST",
+    "path": "/api/models/fingerprint/records/delete",
+    "label": "POST /api/models/fingerprint/records/delete",
+    "scope": "models",
+    "risk": "danger",
     "pathParams": []
   },
   {
@@ -2446,6 +2569,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "method": "POST",
     "path": "/api/models/state",
     "label": "POST /api/models/state",
+    "scope": "models",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
+    "id": "post_models_state_batch",
+    "method": "POST",
+    "path": "/api/models/state/batch",
+    "label": "POST /api/models/state/batch",
     "scope": "models",
     "risk": "write",
     "pathParams": []
@@ -2709,6 +2841,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "label": "POST /api/routing/sticky/clear",
     "scope": "routing",
     "risk": "danger",
+    "pathParams": []
+  },
+  {
+    "id": "post_routing_sticky_rebind",
+    "method": "POST",
+    "path": "/api/routing/sticky/rebind",
+    "label": "POST /api/routing/sticky/rebind",
+    "scope": "routing",
+    "risk": "write",
     "pathParams": []
   },
   {
@@ -3184,6 +3325,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_vouchers_claim",
+    "method": "POST",
+    "path": "/api/vouchers/claim",
+    "label": "POST /api/vouchers/claim",
+    "scope": "vouchers",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "post_web_search_fetch",
     "method": "POST",
     "path": "/api/web-search/fetch",
@@ -3427,6 +3577,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "put_quota",
+    "method": "PUT",
+    "path": "/api/quota",
+    "label": "PUT /api/quota",
+    "scope": "quota",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "put_reasoning_collapse",
     "method": "PUT",
     "path": "/api/reasoning-collapse",
@@ -3495,6 +3654,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "path": "/api/routing/profile",
     "label": "PUT /api/routing/profile",
     "scope": "routing",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
+    "id": "put_safeguards",
+    "method": "PUT",
+    "path": "/api/safeguards",
+    "label": "PUT /api/safeguards",
+    "scope": "safeguards",
     "risk": "write",
     "pathParams": []
   },

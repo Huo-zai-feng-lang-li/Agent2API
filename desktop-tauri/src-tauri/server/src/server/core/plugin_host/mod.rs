@@ -35,6 +35,7 @@ pub mod catalog;
 mod compatibility;
 pub(crate) mod error_rules;
 mod errors;
+pub mod export;
 mod gemini_signatures;
 pub(crate) mod icon_store;
 mod install;
@@ -283,6 +284,43 @@ pub fn checkin_of(provider: &str) -> Option<proto::CheckinInfo> {
     provider_info(provider)?.checkin
 }
 
+/// 该提供商是否走「分档每日活跃」链路（保活 / 领取 / 保活+领取），而非普通 `checkin.claim`。
+/// 直接复用现有协议字段（`checkin.daily` + 分档 `modes` + `!capabilities.checkin`），不引入新契约。
+pub(super) fn is_daily_activity_provider(info: &proto::ProviderInfo) -> bool {
+    !info.capabilities.checkin
+        && info.checkin.as_ref().is_some_and(|checkin| {
+            checkin.daily
+                && checkin.modes.iter().any(|mode| {
+                    matches!(
+                        mode,
+                        proto::CheckinMode::Keepalive
+                            | proto::CheckinMode::Claim
+                            | proto::CheckinMode::Full
+                    )
+                })
+        })
+}
+
+/// 已加载插件是否声明采用「分档每日活跃」链路。
+pub fn supports_daily_activity(provider: &str) -> bool {
+    provider_info(provider).is_some_and(|info| is_daily_activity_provider(&info))
+}
+
+/// 当前已加载且申报了分档每日活跃（或每日保活面板）的提供商清单。
+pub fn daily_activity_providers() -> Vec<String> {
+    let mut ids: Vec<String> = runtime::provider_infos()
+        .into_iter()
+        .filter(|info| {
+            is_daily_activity_provider(info)
+                || info.admin_panels.contains(&proto::AdminPanel::DailyKeepalive)
+        })
+        .map(|info| info.id.0)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// 领取能力未归入新手福利或套餐时，作为独立的手动活动福利展示。
 ///
 /// 排除仅支持分档日活保活（`keepalive`/`claim`/`full`，无普通签到）或仅支持按需领套餐
@@ -294,16 +332,7 @@ fn is_campaign_provider(info: &proto::ProviderInfo) -> bool {
             if checkin.onboarding || checkin.plans || checkin.growth {
                 return false;
             }
-            let daily_activity_only = checkin.daily
-                && !info.capabilities.checkin
-                && checkin.modes.iter().any(|mode| {
-                    matches!(
-                        mode,
-                        proto::CheckinMode::Keepalive
-                            | proto::CheckinMode::Claim
-                            | proto::CheckinMode::Full
-                    )
-                });
+            let daily_activity_only = is_daily_activity_provider(info);
             let on_demand_checkin_only = !checkin.daily
                 && info.capabilities.checkin
                 && checkin.modes.contains(&proto::CheckinMode::Checkin);
@@ -938,4 +967,17 @@ impl HostStatus {
             None => "插件未启动".to_string(),
         }
     }
+}
+
+
+/// 判断提供商是否支持桌面端在远端模式下读取本机登录快照并上传到远端网关。
+pub fn supports_remote_desktop_credentials_snapshot(provider: &str) -> bool {
+    wasm::desktop_credentials::supports_remote_snapshot(provider)
+}
+
+/// 读取当前桌面端机器上指定提供商的一次性客户端登录快照文本，供远端模式提交给远端网关。
+pub fn read_remote_desktop_credentials_snapshot(
+    provider: &str,
+) -> Result<(String, &'static str), String> {
+    wasm::desktop_credentials::read_remote_snapshot(provider).map_err(|error| error.message)
 }

@@ -276,7 +276,11 @@ function AttemptCard({ item, index, runningReq, requestOk }: {
   const notice = [String(item?.notice ?? '').trim(), errorPolicyDescription(item?.errorPolicy, t)].filter(Boolean).join(' · ')
   const body = fmtBodyBytes(item?.bodyBytes)
   const proxyDisplay = item?.proxyLabel
-    || (item?.proxyMode === 'direct' ? t('系统直连') : item?.proxyAddr || '')
+    || (item?.proxyMode === 'system'
+      ? t('系统代理')
+      : item?.proxyMode === 'direct'
+        ? t('系统直连')
+        : item?.proxyAddr || '')
   const hasMeta = Boolean(body.text || retries.length > 0 || notice || item?.proxyAddr)
 
   return (
@@ -448,7 +452,7 @@ function localRootKindLabel(kind?: string): string {
 }
 
 function resolveProxySummary(row: RequestRow, details: AttemptDetail[]): {
-  mode: 'account' | 'global' | 'direct' | 'unknown'
+  mode: 'account' | 'global' | 'system' | 'direct' | 'unknown'
   badgeLabel: string
   badgeVariant: 'info' | 'success' | 'outline'
   name: string
@@ -468,9 +472,20 @@ function resolveProxySummary(row: RequestRow, details: AttemptDetail[]): {
     ? 'account'
     : latest?.proxyMode === 'global'
       ? 'global'
-      : latest?.proxyMode === 'direct'
-        ? 'direct'
-        : 'unknown'
+      : latest?.proxyMode === 'system'
+        ? 'system'
+        : latest?.proxyMode === 'direct'
+          ? 'direct'
+          : 'unknown'
+  if (mode === 'system') {
+    return {
+      mode: 'system',
+      badgeLabel: t('系统代理'),
+      badgeVariant: 'success',
+      name: latest?.proxyLabel || t('系统代理'),
+      addr: latest?.proxyAddr || t('跟随系统'),
+    }
+  }
   if (mode === 'direct') {
     return {
       mode: 'direct',
@@ -683,7 +698,7 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
           </span>
 
           <div className='req-detail-flow-node'>
-            <span className={cn('req-detail-proxy-badge', proxyInfo.mode === 'account' || proxyInfo.mode === 'global' ? 'is-proxy' : 'is-direct')}>
+            <span className={cn('req-detail-proxy-badge', proxyInfo.mode === 'account' || proxyInfo.mode === 'global' || proxyInfo.mode === 'system' ? 'is-proxy' : 'is-direct')}>
               {proxyInfo.mode === 'direct' ? t('直') : proxyInfo.mode === 'unknown' ? '—' : t('代')}
             </span>
             <div className='min-w-0 flex-1'>
