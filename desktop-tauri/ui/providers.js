@@ -196,10 +196,13 @@
     { value: 'anthropic', label: 'Anthropic - Messages' },
     { value: 'gemini', label: 'Google - Gemini' },
     { value: 'images', label: 'OpenAI - Images (/images/generations)' },
+    { value: 'images_edits', label: 'OpenAI - Images Edit (/images/edits, JSON)' },
     { value: 'embeddings', label: 'OpenAI - Embeddings' },
     { value: 'rerank', label: 'Rerank (/rerank)' },
     { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
     { value: 'systemone', label: 'System One (/systemone)' },
+    { value: 'tts', label: 'OpenAI - Speech (/audio/speech)' },
+    { value: 'gemini_tts', label: 'Gemini - Speech (/audio/speech, 翻译)' },
   ];
 
   /** 按 id 取展示名：空值给空串、查不到就原样回显 id（调用方自行决定占位符） */
@@ -215,13 +218,22 @@
   /** 拉一次 /api/session，只取 providers 摘要存进兜底副本（并发合并成一次） */
   function fetchProviders() {
     if (!inflight) {
-      inflight = api.getState()
-        .then(data => {
-          const list = normalize(data?.accounts?.providers);
-          if (Array.isArray(data?.accounts?.providers)) fallback = list;
-          return list;
-        })
-        .finally(() => { inflight = null; });
+      const task = window.wbApp?.refresh
+        ? window.wbApp.refresh({ force: false }).then(() => {
+            const live = fromAppState();
+            if (live !== null) return live;
+            return api.getState({ models: '0' }).then(data => {
+              const list = normalize(data?.accounts?.providers);
+              if (Array.isArray(data?.accounts?.providers)) fallback = list;
+              return list;
+            });
+          })
+        : api.getState({ models: '0' }).then(data => {
+            const list = normalize(data?.accounts?.providers);
+            if (Array.isArray(data?.accounts?.providers)) fallback = list;
+            return list;
+          });
+      inflight = task.finally(() => { inflight = null; });
     }
     return inflight;
   }

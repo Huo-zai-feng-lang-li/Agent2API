@@ -181,6 +181,7 @@ enum ResolveKind {
     Embedding,
     Rerank,
     Decision,
+    Speech,
 }
 
 impl ResolveKind {
@@ -199,7 +200,9 @@ impl ResolveKind {
                     profiles.group_for_model(model)
                 }
             }
-            Self::Image | Self::Embedding | Self::Rerank | Self::Decision => profiles.group_for_exact_model(model),
+            Self::Image | Self::Embedding | Self::Rerank | Self::Decision | Self::Speech => {
+                profiles.group_for_exact_model(model)
+            }
         }
     }
 }
@@ -226,6 +229,14 @@ pub fn resolve_embedding_model(
     scope: Option<&KeyScope>,
 ) -> Result<String, GatewayError> {
     resolve_model_for(state, payload, scope, ResolveKind::Embedding)
+}
+
+pub fn resolve_speech_model(
+    state: &ServerState,
+    payload: &mut Value,
+    scope: Option<&KeyScope>,
+) -> Result<String, GatewayError> {
+    resolve_model_for(state, payload, scope, ResolveKind::Speech)
 }
 
 pub fn resolve_rerank_model(
@@ -273,6 +284,9 @@ fn resolve_model_for(
         }
         if kind == ResolveKind::Decision {
             return Err(GatewayError::bad_request("决策请求必须指定 model"));
+        }
+        if kind == ResolveKind::Speech {
+            return Err(GatewayError::bad_request("语音合成请求必须指定 model"));
         }
         // 客户端没点名 → 网关默认。三级回落链的候选集合走
         // `default_model_catalog()`（按「认不认默认模型概念」收窄后的聚合清单）：
@@ -342,6 +356,7 @@ fn resolve_model_for(
         if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if kind == ResolveKind::Rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         if kind == ResolveKind::Decision { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
+        if kind == ResolveKind::Speech { return Err(GatewayError::bad_request("对话路由组不能用于语音合成请求")); }
         if let Some(object) = payload.as_object_mut() {
             object.insert("model".into(), group.model.clone().into());
             object.insert("_wb_route_group_id".into(), group.id.clone().into());
@@ -393,7 +408,23 @@ fn resolve_model_for(
             return Err(GatewayError::with_status(404, message).with_code("model_not_found"));
         }
     }
-    if !requested_model.is_empty() && !key_scope::allows_model(scope, &requested_model) {
+    let model_allowed = if let Some((target_provider, inner_model)) =
+        crate::server::core::providers::catalog::split_provider_prefixed_model(&requested_model)
+    {
+        let label = crate::server::core::providers::label_of(&target_provider);
+        let suffix = label.trim();
+        let canonical_suffix = format!("{inner_model}/{suffix}");
+        let legacy_prefix = format!("{suffix}/{inner_model}");
+        let id_suffix = format!("{inner_model}/{target_provider}");
+        let id_prefix = format!("{target_provider}/{inner_model}");
+        key_scope::allows_model_equivalents(
+            scope,
+            &[&requested_model, &canonical_suffix, &legacy_prefix, &id_suffix, &id_prefix],
+        )
+    } else {
+        key_scope::allows_model(scope, &requested_model)
+    };
+    if !requested_model.is_empty() && !model_allowed {
         let message = if scope.is_some_and(KeyScope::restricts_routing_groups) {
             format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的允许访问范围内")
         } else {
@@ -446,6 +477,40 @@ fn resolve_model_for(
                 "模型 '{requested_model}' 是决策模型，请使用 POST /v1/decisions 或 POST /v1/systemone"
             ))
             .with_code("decision_endpoint_required"));
+        }
+        if kind == ResolveKind::Chat
+            && !providers.is_empty()
+            && providers.iter().all(|provider| {
+                crate::server::core::providers::speech::provider_model_is_speech(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 是语音合成模型，请使用 POST /v1/audio/speech"
+            ))
+            .with_code("tts_endpoint_required"));
+        }
+        if kind == ResolveKind::Speech
+            && !providers.is_empty()
+            && !providers.iter().any(|provider| {
+                crate::server::core::providers::speech::provider_model_is_speech(provider, &requested_model)
+            })
+        {
+            let message = if providers.iter().all(|provider| {
+                crate::server::core::providers::images::provider_model_is_image(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是图片模型，请使用 POST /v1/images/generations 或 POST /v1/images/edits")
+            } else if providers.iter().all(|provider| {
+                crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是嵌入模型，请使用 POST /v1/embeddings")
+            } else if providers.iter().all(|provider| {
+                crate::server::core::providers::rerank::provider_model_is_rerank(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是重排模型，请使用 POST /v1/rerank")
+            } else {
+                format!("模型 '{requested_model}' 不是语音合成模型，请使用对话接口或在模型管理中将其协议调整为 Speech")
+            };
+            return Err(GatewayError::bad_request(message).with_code("tts_not_supported"));
         }
         if kind == ResolveKind::Embedding
             && !providers.is_empty()
@@ -974,6 +1039,15 @@ impl Drop for RecordingStream {
     }
 }
 
+/// 传递给 [`transformed_stream`] 转换闭包的输入事件。
+///
+/// - [`Chunk`](Self::Chunk)：上游到达一段原始字节分片；
+/// - [`Eof`](Self::Eof)：上游流**正常结束**（未报错），通知转换状态机冲刷残留缓冲并补发终态帧。
+pub enum TransformInput<'a> {
+    Chunk(&'a [u8]),
+    Eof,
+}
+
 /// 把一条响应流包进「协议转换 + 记账」两层的通用装配。
 ///
 /// ── 为什么顺序是「先转换、后记账」────────────────────────────
@@ -994,20 +1068,38 @@ impl Drop for RecordingStream {
 /// 而调用点手里本来就是 `ForwardOutcome::Stream` 给的装箱流 —— 直接收装箱
 /// 少一层泛型参数，也不必在调用点写 `Unpin` 约束。
 pub fn transformed_stream(
-    source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
+    mut source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
     context: RecordContext,
     terminals: TerminalFrames,
-    mut transform: impl FnMut(&[u8]) -> Vec<Bytes> + Send + 'static,
+    mut transform: impl FnMut(TransformInput<'_>) -> Vec<Bytes> + Send + 'static,
 ) -> Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin> {
     use futures::StreamExt;
-    // 上游字节流 → 转换后的帧流
-    let converted = source.flat_map(move |item| {
-        let frames = match item {
-            Ok(chunk) => transform(&chunk),
+    use std::collections::VecDeque;
+    use std::task::Poll;
+
+    // 上游字节流 → 转换后的帧流；源流正常 EOF 时调用一次 Eof 兜底收尾，
+    // 避免上游漏发或粘连 [DONE] 导致下游收不到 response.completed / message_stop。
+    let mut pending: VecDeque<Result<Bytes, std::io::Error>> = VecDeque::new();
+    let mut eof_sent = false;
+    let converted = futures::stream::poll_fn(move |cx| loop {
+        if let Some(item) = pending.pop_front() {
+            return Poll::Ready(Some(item));
+        }
+        if eof_sent {
+            return Poll::Ready(None);
+        }
+        match source.poll_next_unpin(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                pending.extend(transform(TransformInput::Chunk(&chunk)).into_iter().map(Ok));
+            }
             // 上游断流：把错误原样透出（由 axum 结束连接）
-            Err(error) => return futures::stream::iter(vec![Err(error)]).boxed(),
-        };
-        futures::stream::iter(frames.into_iter().map(Ok)).boxed()
+            Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
+            Poll::Ready(None) => {
+                eof_sent = true;
+                pending.extend(transform(TransformInput::Eof).into_iter().map(Ok));
+            }
+            Poll::Pending => return Poll::Pending,
+        }
     });
     Box::new(RecordingStream::with_terminals(Box::new(converted), context, terminals))
 }

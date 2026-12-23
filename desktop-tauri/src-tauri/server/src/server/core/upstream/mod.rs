@@ -75,6 +75,7 @@ mod route_state;
 mod route_context;
 mod conversation_ids;
 mod route_sticky;
+pub use route_sticky::StickyEntryInfo;
 pub mod sse;
 pub mod stall;
 pub mod translate;
@@ -427,6 +428,14 @@ impl UpstreamService {
         self.route.sticky_clear(id, model)
     }
 
+    pub fn route_sticky_entry(&self, id: &str, now: i64) -> Option<route_sticky::StickyEntryInfo> {
+        self.route.sticky_get(id, now)
+    }
+
+    pub fn rebind_route_sticky(&self, id: &str, candidate_id: &str, now: i64) -> Option<route_sticky::StickyEntryInfo> {
+        self.route.sticky_rebind(id, candidate_id, now)
+    }
+
     /// 账号级活跃连接计数句柄（`api::accounts` 的 `/api/accounts/connections` 读它）。
     ///
     /// 返回克隆（内部 `Arc`）而不是引用：`ServerState` 的 handler 各持一份克隆，
@@ -450,31 +459,36 @@ impl UpstreamService {
     ///     一个卡住的前序请求被无限期挂住。
     ///   - **槽位一直占到大半个响应结束**（流式请求也一样，见 InFlightGuard）。
     pub async fn forward(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, None, false, None).await
+        self.forward_request(request, None, false, false, false, None, false, None).await
     }
 
     pub async fn forward_native(&self, request: ForwardRequest, native: crate::server::core::protocol::native::NativeRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, None, false, Some(native)).await
+        self.forward_request(request, None, false, false, false, None, false, Some(native)).await
     }
 
     pub async fn forward_assistant(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, None, true, None).await
+        self.forward_request(request, None, false, false, false, None, true, None).await
     }
 
     pub async fn generate_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, None, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, false, None, false, None).await
     }
 
     pub async fn edit_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, None, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, false, None, false, None).await
     }
 
     pub async fn create_embeddings(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, true, false, None, false, None).await
+        self.forward_request(request, None, true, false, false, None, false, None).await
+    }
+
+    /// 语音合成：OpenAI 形状的 `POST /v1/audio/speech`（见 `api::tts`）。
+    pub async fn create_speech(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, false, false, true, None, false, None).await
     }
 
     pub async fn create_rerank(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, true, None, false, None).await
+        self.forward_request(request, None, false, true, false, None, false, None).await
     }
 
     pub async fn create_decisions(
@@ -482,7 +496,7 @@ impl UpstreamService {
         request: ForwardRequest,
         protocol: crate::server::core::protocol::decisions::DecisionProtocol,
     ) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, Some(protocol), false, None).await
+        self.forward_request(request, None, false, false, false, Some(protocol), false, None).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -492,6 +506,7 @@ impl UpstreamService {
         images: Option<crate::server::core::providers::images::ImageOperation>,
         embeddings: bool,
         rerank: bool,
+        tts: bool,
         decision: Option<crate::server::core::protocol::decisions::DecisionProtocol>,
         preserve_system_prompt: bool,
         native: Option<crate::server::core::protocol::native::NativeRequest>,
@@ -520,7 +535,7 @@ impl UpstreamService {
         if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
             return Err(cancellation::cancelled_error());
         }
-        let non_chat = images.is_some() || embeddings || rerank || decision.is_some();
+        let non_chat = images.is_some() || embeddings || tts || rerank || decision.is_some();
         let resumed_vision = if !non_chat { vision_compat::resume(&mut request)? } else { None };
         let route_model = request.body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let route_store = self.store.clone();
@@ -600,30 +615,6 @@ impl UpstreamService {
         let config = crate::server::config::current();
         let sanitize = config.sanitize_settings();
         let privacy = config.privacy_settings();
-        if images.is_some() && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，图片生成与编辑接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
-        if embeddings && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，嵌入（Embeddings）接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
-        if rerank && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，重排（Rerank）接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
-        if decision.is_some() && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，决策评估（Decisions / System One）接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
         if privacy.settings.enabled
             && privacy.settings.ephemeral_placeholders
             && native.as_ref().is_some_and(|n| {
@@ -691,6 +682,7 @@ impl UpstreamService {
             stream: request.stream,
             images,
             embeddings,
+            tts,
             rerank,
             decision,
             client_headers: &request.client_headers,
@@ -1163,10 +1155,11 @@ pub(super) fn account_label(account: Option<&Value>, account_id: &str, session: 
 }
 
 /// 出口的可读描述（日志用）
-pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
+pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>, system_proxy: bool) -> String {
     match proxy {
         Some(proxy) if !proxy.label.is_empty() => proxy.label.clone(),
         Some(proxy) => proxy.host.clone(),
+        None if system_proxy => "系统代理".to_string(),
         None => "直连".to_string(),
     }
 }

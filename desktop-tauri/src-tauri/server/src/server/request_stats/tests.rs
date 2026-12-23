@@ -1451,3 +1451,247 @@ fn local_direct_rescan_repairs_placeholder_model_and_daily_stats() {
         assert!(!models.contains(&"antigravity"), "origin={origin_filter:?} models={models:?}");
     }
 }
+
+#[test]
+fn filter_options_skip_scan_matches_active_rows_and_excludes_cleared() {
+    let (_dir, stats, now) = seed();
+    // 额外写入一条高频 provider/client 及一条仅测试请求，再追加一条随后被 log_cleared 隐藏的记录
+    let mut extra = entry("ok-2", now + 10);
+    extra.provider = Some("other-provider".into());
+    extra.source = RequestSource {
+        client: "zcode".into(),
+        api_key: ApiKeyIdentity {
+            id: "a".into(),
+            name: "主力密钥".into(),
+            source: "key".into(),
+        },
+        ..Default::default()
+    };
+    stats.record(extra);
+    let mut extra3 = entry("ok-3", now + 20);
+    extra3.provider = Some("other-provider".into());
+    extra3.source = source("zcode", "env");
+    stats.record(extra3);
+
+    let mut test_only = entry("test-only", now + 30);
+    test_only.is_test = true;
+    test_only.provider = Some("probe-only".into());
+    test_only.model = "probe-model".into();
+    test_only.upstream_model = "probe-upstream".into();
+    test_only.source = source("zcode", "env");
+    stats.record(test_only);
+
+    let mut cleared = entry("cleared-row", now + 40);
+    cleared.provider = Some("cleared-provider".into());
+    cleared.model = "cleared-model".into();
+    cleared.upstream_model = "cleared-upstream".into();
+    cleared.source = source("cleared-client", "key:cleared");
+    stats.record(cleared);
+    stats.db.as_ref().unwrap().with(|conn| {
+        conn.execute("UPDATE requests SET log_cleared = 1 WHERE id = 'cleared-row'", [])
+    });
+    stats.filters_cache.invalidate();
+
+    let opts = stats.filter_options();
+    let models: Vec<&str> = opts["models"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(models.contains(&"public-model"));
+    assert!(models.contains(&"wire-model"));
+    assert!(models.contains(&"probe-model"));
+    assert!(models.contains(&"probe-upstream"));
+    assert!(!models.contains(&"cleared-model"));
+    assert!(!models.contains(&"cleared-upstream"));
+
+    let providers: Vec<&str> = opts["providers"].as_array().unwrap().iter().filter_map(|v| v["id"].as_str()).collect();
+    // other-provider 在 request_daily 中累计 3 次，应排在 test-provider 之前，且不含 cleared-provider
+    assert_eq!(providers.first().copied(), Some("other-provider"));
+    assert!(providers.contains(&"test-provider"));
+    assert!(providers.contains(&"probe-only"));
+    assert!(!providers.contains(&"cleared-provider"));
+
+    let clients: Vec<&str> = opts["clients"].as_array().unwrap().iter().filter_map(|v| v["value"].as_str()).collect();
+    assert!(clients.contains(&"zcode"));
+    assert!(clients.contains(&"codex"));
+    assert!(clients.contains(&""));
+    assert!(!clients.contains(&"cleared-client"));
+
+    let keys = opts["apiKeys"].as_array().unwrap();
+    let key_vals: Vec<&str> = keys.iter().filter_map(|v| v["value"].as_str()).collect();
+    assert!(key_vals.contains(&"key:a"));
+    assert!(key_vals.contains(&"env"));
+    assert!(key_vals.contains(&"unknown"));
+    assert!(!key_vals.contains(&"key:cleared"));
+    let key_a = keys.iter().find(|v| v["value"] == "key:a").unwrap();
+    assert_eq!(key_a["label"], "主力密钥");
+}
+
+#[test]
+fn usage_summary_embeds_default_top_client_detail_and_bounded_source_detail_filters_days() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+    let old = now - 20 * 24 * 60 * 60 * 1000;
+
+    let mut top = entry("top-now", now);
+    top.source = source("Antigravity", "key:a");
+    top.total_tokens = 500;
+    stats.record(top);
+
+    let mut second = entry("sec-now", now + 1);
+    second.source = source("Codex", "env");
+    second.total_tokens = 100;
+    stats.record(second);
+
+    let mut ancient = entry("old-row", old);
+    ancient.source = source("Antigravity", "key:a");
+    ancient.total_tokens = 9_000;
+    stats.record(ancient);
+
+    let summary = stats.usage_summary("7", None, None, None, None);
+    assert_eq!(summary["clientDetail"]["id"], "Antigravity");
+    assert_eq!(summary["clientDetail"]["totalTokens"], 500);
+    assert_eq!(summary["clientDetail"]["requests"], 1);
+    assert_eq!(summary["clientDetail"]["models"][0]["model"], "wire-model");
+
+    let detail_7d = stats.usage_source_detail("7", None, None, Some("Antigravity"), None);
+    assert_eq!(detail_7d["clientDetail"]["totalTokens"], 500);
+
+    let detail_all = stats.usage_source_detail("all", None, None, Some("Antigravity"), None);
+    assert_eq!(detail_all["clientDetail"]["totalTokens"], 9_500);
+
+    // 显式只查 apiKey 时不误塞默认 clientDetail
+    let by_key = stats.usage_summary("7", None, Some("env"), None, None);
+    assert!(by_key["clientDetail"].is_null());
+    assert_eq!(by_key["apiKeyDetail"]["filterValue"], "env");
+}
+
+#[test]
+fn successful_request_preserves_service_tier_in_list_and_detail() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+
+    let mut ok = entry("tier-200", now);
+    ok.status = 200;
+    ok.route = serde_json::json!({
+        "strategy": "order",
+        "picked": "a1",
+        "ordered": [{"id": "a1"}, {"id": "a2"}, {"id": "a3"}, {"id": "a4"}],
+        "serviceTier": {
+            "requested": "priority",
+            "outbound": "priority",
+            "response": "priority",
+            "adaptation": "passthrough"
+        },
+        "configSnapshot": {
+            "groupId": "grp-1",
+            "members": [{"id": "m1"}, {"id": "m2"}]
+        }
+    });
+    stats.record(ok);
+
+    let mut failed = entry("tier-400", now + 1);
+    failed.status = 400;
+    failed.error = Some("bad request".into());
+    failed.route = serde_json::json!({
+        "strategy": "order",
+        "picked": "a1",
+        "ordered": [{"id": "a1"}, {"id": "a2"}, {"id": "a3"}, {"id": "a4"}],
+        "serviceTier": {
+            "requested": "priority",
+            "outbound": "priority"
+        }
+    });
+    stats.record(failed);
+
+    let page = stats.query_requests(&RequestQuery::default());
+    let items = page["entries"].as_array().expect("items array");
+    let ok_row = items.iter().find(|item| item["id"] == "tier-200").expect("200 row");
+    assert_eq!(ok_row["requestedServiceTier"], "priority");
+    assert_eq!(ok_row["outboundServiceTier"], "priority");
+    assert_eq!(ok_row["responseServiceTier"], "priority");
+    assert_eq!(ok_row["serviceTierAdaptation"], "passthrough");
+    assert_eq!(ok_row["effectiveServiceTier"], "priority");
+
+    let failed_row = items.iter().find(|item| item["id"] == "tier-400").expect("400 row");
+    assert_eq!(failed_row["requestedServiceTier"], "priority");
+    assert_eq!(failed_row["outboundServiceTier"], "priority");
+    assert_eq!(failed_row["effectiveServiceTier"], "priority");
+
+    let ok_detail = stats
+        .request_detail(None, Some("tier-200"), None)
+        .expect("200 detail");
+    assert_eq!(ok_detail["requestedServiceTier"], "priority");
+    assert_eq!(ok_detail["outboundServiceTier"], "priority");
+    assert_eq!(ok_detail["responseServiceTier"], "priority");
+    assert_eq!(ok_detail["serviceTierAdaptation"], "passthrough");
+    assert_eq!(ok_detail["effectiveServiceTier"], "priority");
+    assert_eq!(ok_detail["route"]["compact"], true);
+    assert_eq!(ok_detail["route"]["ordered"].as_array().unwrap().len(), 3);
+    assert!(ok_detail["route"]["configSnapshot"].get("members").is_none());
+    assert_eq!(ok_detail["route"]["serviceTier"]["outbound"], "priority");
+
+    let failed_detail = stats
+        .request_detail(None, Some("tier-400"), None)
+        .expect("400 detail");
+    assert!(failed_detail["route"].get("compact").is_none());
+    assert_eq!(failed_detail["route"]["ordered"].as_array().unwrap().len(), 4);
+    assert_eq!(failed_detail["route"]["serviceTier"]["outbound"], "priority");
+}
+
+#[test]
+fn reprice_narrow_columns_preserve_service_tier_and_vision_compatibility_combinations() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+
+    let mut both = entry("reprice-both", now);
+    both.status = 200;
+    both.route = serde_json::json!({
+        "serviceTier": { "requested": "priority", "outbound": "priority", "response": "priority" },
+        "visionCompatibility": { "mode": "assist_call" }
+    });
+    stats.record(both);
+
+    let mut tier_only = entry("reprice-tier", now + 1);
+    tier_only.status = 200;
+    tier_only.route = serde_json::json!({
+        "serviceTier": { "requested": "priority", "outbound": "priority" }
+    });
+    stats.record(tier_only);
+
+    let mut vision_only = entry("reprice-vision", now + 2);
+    vision_only.status = 200;
+    vision_only.route = serde_json::json!({
+        "visionCompatibility": { "mode": "assist_call" }
+    });
+    stats.record(vision_only);
+
+    let mut neither = entry("reprice-none", now + 3);
+    neither.status = 200;
+    neither.route = serde_json::json!({ "strategy": "order" });
+    stats.record(neither);
+
+    let rows = stats
+        .db
+        .as_ref()
+        .unwrap()
+        .with(|conn| super::sql::select_between_with_row_id(conn, now - 1000, now + 1000, false))
+        .expect("db handle should be available")
+        .expect("narrow reprice query should succeed");
+    let find = |id: &str| {
+        rows.iter()
+            .find(|(_, item)| item.id == id)
+            .map(|(_, item)| item.route.clone())
+            .expect(id)
+    };
+    let r_both = find("reprice-both");
+    assert_eq!(r_both["serviceTier"]["outbound"], "priority");
+    assert_eq!(r_both["visionCompatibility"]["mode"], "assist_call");
+
+    let r_tier = find("reprice-tier");
+    assert_eq!(r_tier["serviceTier"]["outbound"], "priority");
+    assert!(r_tier.get("visionCompatibility").is_none());
+
+    let r_vision = find("reprice-vision");
+    assert_eq!(r_vision["visionCompatibility"]["mode"], "assist_call");
+    assert!(r_vision.get("serviceTier").is_none());
+
+    assert!(find("reprice-none").is_null());
+}

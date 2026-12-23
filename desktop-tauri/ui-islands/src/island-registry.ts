@@ -161,15 +161,12 @@ onPageChunkReady(page => {
 })
 
 registerPagePanelBridge('overview', 'wbReport', ['load'])
-registerPagePanelBridge('assistant', 'wbAssistant', ['activate'])
 registerPagePanelBridge('logs', 'wbLogsPanel', ['load'])
 registerPagePanelBridge('requests', 'wbRequestsPanel', ['load'])
 registerPagePanelBridge('scheduled', 'wbScheduledPage', ['load'])
 registerPagePanelBridge('tasks', 'wbTasksPanel', ['load'])
 registerPagePanelBridge('settings', 'wbSettingsPanel', ['load', 'showCategory'])
-registerPagePanelBridge('checkin', 'wbCheckin', ['enter', 'load'])
 registerPagePanelBridge('plugins', 'wbPluginsPage', ['load'])
-registerPagePanelBridge('routing', 'wbRoutingPanel', ['load'])
 registerPagePanelBridge('gateway', 'wbModelsPanel', ['refreshAll', 'load', 'render'])
 registerPagePanelBridge('agent', 'wbAgentPanel', ['load'])
 registerPagePanelBridge('proxies', 'wbProxiesPanel', ['activate', 'load'])
@@ -196,8 +193,8 @@ registerPageLoader('requests', () => Promise.all([
 ]))
 registerPageLoader('scheduled', () => import('./islands/scheduled-jobs-page'))
 registerPageLoader('tasks', () => import('./islands/tasks-panel'))
-registerPageLoader('settings', () => Promise.all([
-  import('./islands/settings-page'),
-  import('./islands/system-info-pane'),
-  loadUpdatePanel(),
-]))
+registerPageLoader('settings', () => {
+  void import('./islands/system-info-pane')
+  void loadUpdatePanel()
+  return import('./islands/settings-page')
+})

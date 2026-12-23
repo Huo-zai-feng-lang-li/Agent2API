@@ -513,7 +513,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                     .priority
                     .map(|value| value.to_string())
                     .unwrap_or_else(|| "-".to_string()),
-                describe_proxy(target.proxy.as_ref()),
+                describe_proxy(target.proxy.as_ref(), target.proxy.is_none() && !direct),
                 ctx.body
                     .get("messages")
                     .and_then(Value::as_array)
@@ -625,12 +625,9 @@ pub(super) async fn send_for_account<'a, 'b>(
                     target.account_id.as_deref(),
                 ) {
                     service.route.sticky_bind(
-                        &conv_key,
-                        &model,
-                        &attempt_key,
-                        sticky_source,
-                        logging::now_ms(),
-                        route_settings.sticky.ttl_ms().unwrap_or(0),
+                        &conv_key, &model, &attempt_key, sticky_source,
+                        ctx.routing.api_key_id.as_deref(), ctx.routing.api_key_name.as_deref(),
+                        logging::now_ms(), route_settings.sticky.ttl_ms().unwrap_or(0),
                         sticky_generation,
                     );
                 }

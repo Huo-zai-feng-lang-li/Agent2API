@@ -7,6 +7,7 @@ import {
   PLUGIN_GRID_CLASS,
   PluginInstallButton,
   PluginSettingsButton,
+  parsePluginPublishedAtMs,
   PluginStoreItem,
   resolveInstalledSourceMeta,
   resolveStoreSourceMeta,
@@ -24,6 +25,7 @@ import type { PluginNotes } from './plugins-notes'
 import type { CollectorScope } from './plugins-rail'
 import type { PluginSortKey } from './plugins-toolbar'
 import { api, errorMessage, toast } from './plugins-shared'
+import { downloadZipBase64, type ExportedPluginZip } from '../../../ui-shared/plugins'
 import { ScriptRepository } from '../../../ui-shared/plugins-script-catalog'
 import { openExternal } from './update-shared'
 import { t } from '../i18n'
@@ -327,6 +329,8 @@ type UnifiedCollectorRow =
     update?: CollectorUpdateEntry
     downloads: number
     stars: number
+    publishedAt: string | null
+    publishedAtMs: number
     official: boolean
     name: string
   }
@@ -338,6 +342,8 @@ type UnifiedCollectorRow =
     item: StoreCollectorEntry
     downloads: number
     stars: number
+    publishedAt: string | null
+    publishedAtMs: number
     official: boolean
     name: string
   }
@@ -448,6 +454,8 @@ export function LocalCollectorsSection({
         update: updatesById.get(pack.packId),
         downloads: storeInfo?.downloads ?? 0,
         stars: storeInfo?.stars ?? 0,
+        publishedAt: storeInfo?.publishedAt ?? null,
+        publishedAtMs: parsePluginPublishedAtMs(storeInfo?.publishedAt),
         official: sourceMeta.bucket === 'official',
         name: pack.name,
       })
@@ -466,6 +474,8 @@ export function LocalCollectorsSection({
           item,
           downloads: item.downloads ?? 0,
           stars: item.stars ?? 0,
+          publishedAt: item.publishedAt ?? null,
+          publishedAtMs: parsePluginPublishedAtMs(item.publishedAt),
           official: sm.bucket === 'official',
           name: item.name,
         })
@@ -474,15 +484,23 @@ export function LocalCollectorsSection({
   }
 
   rows.sort((a, b) => {
-    if (sortBy === 'downloads') return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
-    if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    const compareName = (left: string, right: string) => left.localeCompare(right, 'zh-CN')
+    if (sortBy === 'updated') {
+      return (b.publishedAtMs - a.publishedAtMs)
+        || (b.downloads - a.downloads)
+        || (b.stars - a.stars)
+        || (Number(b.kind === 'installed') - Number(a.kind === 'installed'))
+        || compareName(a.name, b.name)
+    }
+    if (sortBy === 'downloads') return (b.downloads - a.downloads) || compareName(a.name, b.name)
+    if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || compareName(a.name, b.name)
     if (sortBy === 'installed-first') {
       if (a.kind !== b.kind) return a.kind === 'installed' ? -1 : 1
-      return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+      return (b.downloads - a.downloads) || compareName(a.name, b.name)
     }
-    if (sortBy === 'name') return a.name.localeCompare(b.name)
+    if (sortBy === 'name') return compareName(a.name, b.name)
     if (a.official !== b.official) return a.official ? -1 : 1
-    return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    return (b.downloads - a.downloads) || compareName(a.name, b.name)
   })
 
   async function toggleEnabled(slice: CollectorSourceSlice, pack: InstalledCollectorCard, enabled: boolean) {
@@ -655,6 +673,8 @@ export function LocalCollectorsSection({
                     return repo ? <ScriptRepository item={{ repository: repo, stars: store?.stars }} onOpenExternal={openExternal} t={t} /> : undefined
                   })() : undefined}
                   footerMeta={footerMetric}
+                  publishedAt={row.publishedAt}
+                  emphasizeUpdated={sortBy === 'updated'}
                   downloads={row.downloads}
                   badges={
                     <>
@@ -721,6 +741,8 @@ export function LocalCollectorsSection({
                 sourceVariant={sourceVariant}
                 highlightedSource={sourceMeta.bucket === 'official'}
                 status='missing'
+                publishedAt={row.publishedAt}
+                emphasizeUpdated={sortBy === 'updated'}
                 downloads={item.downloads}
                 metadata={sourceMeta.bucket !== 'official' && item.repository ? <ScriptRepository item={{ repository: item.repository, stars: item.stars }} onOpenExternal={openExternal} t={t} /> : undefined}
                 badges={
@@ -925,6 +947,30 @@ export function LocalCollectorsSection({
                   <span className='flex-1' />
                   {isInstalled ? (
                     <>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
+                        onClick={() => {
+                          const { slice, pack } = activeDetailRow
+                          const key = `${slice.scope}:${pack.packId}`
+                          setBusyKey(key)
+                          void api<ExportedPluginZip>(
+                            'GET',
+                            `${slice.apiBase}/${encodeURIComponent(pack.packId)}/export`,
+                          )
+                            .then(async data => {
+                              const saved = await downloadZipBase64(data.filename, data.zipBase64)
+                              if (saved) toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+                            })
+                            .catch(cause => {
+                              toast(errorMessage(cause), 'err')
+                            })
+                            .finally(() => setBusyKey(''))
+                        }}
+                      >
+                        {t('导出 ZIP')}
+                      </Button>
                       <Button
                         variant='destructive'
                         size='sm'

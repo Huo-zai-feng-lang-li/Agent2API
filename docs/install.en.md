@@ -158,6 +158,11 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_LOG_FILE` | Log file path, default `{data directory}/logs/server.log` |
 | `AGENT2API_VERBOSE` | Set to `1` for debug logging |
 | `AGENT2API_BUN_PATH` | Absolute path to a local Bun executable (1.2.0+) for third-party script plugins; takes precedence over UI settings |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Upper bound of the Antigravity `agy acp` idle process pool (default `4`, range 0–64; `0` closes idle processes immediately after use) |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Idle timeout before reclaiming Antigravity `agy acp` processes (seconds, default `180`, range 10–3600) |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Enable server-side safeguards for Claude Code Auto mode: default `0` (off), set `1` to enable (settings saved in Settings → Gateway → Claude Code Auto Mode Safeguards take precedence over env vars) |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Classifier model for Claude Code Auto mode safeguards (any enabled model, alias, or route group in the gateway; a lightweight model is recommended; panel settings take precedence) |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Per-review timeout for Claude Code Auto mode safeguards (seconds, default `20`, range 5–120; panel settings take precedence) |
 
 **HTTPS**
 
@@ -213,6 +218,11 @@ Environment variables (all optional):
 | `AGENT2API_SELF_UPDATE` | In-container update entry: `1` enabled by default (the panel offers "Download and update"); set `0` to upgrade manually only |
 | `AGENT2API_IMAGE_CACHE_MB` | Upper bound of the in-memory download cache for generated images (MiB, default `128`, range 8–4096). Invalid or out-of-range values fall back to the default |
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | Upper bound of the in-memory cache for compressed session images (MiB, default `128`, range 8–4096, same rules) |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Upper bound of the Antigravity `agy acp` idle process pool (default `4`, range 0–64; `0` closes idle processes immediately after use) |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Idle timeout before reclaiming Antigravity `agy acp` processes (seconds, default `180`, range 10–3600) |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Enable server-side safeguards for Claude Code Auto mode: default `0` (off), set `1` to enable (settings saved in Settings → Gateway → Claude Code Auto Mode Safeguards take precedence over env vars) |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Classifier model for Claude Code Auto mode safeguards (any enabled model, alias, or route group in the gateway; a lightweight model is recommended; panel settings take precedence) |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Per-review timeout for Claude Code Auto mode safeguards (seconds, default `20`, range 5–120; panel settings take precedence) |
 
 Software and plugin updates check versions and download packages only through the [Agent2API website](https://agent2api.dev/downloads). Custom update sources and GitHub accelerators are no longer supported, and no GitHub token is required. Select an outbound proxy for website access in Update settings.
 

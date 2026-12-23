@@ -8,6 +8,7 @@
 
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Button, TooltipProvider } from '@ui'
 import { t } from '../i18n'
@@ -57,15 +58,18 @@ function writeSidebarCollapsed(next: boolean): void {
 }
 
 function AssistantPage() {
-  const { config, configRef, status, failed: loadingFailed, load: loadConfig, save: saveConfig } = useAssistantConfig()
+  const { config, configRef, loaded: configLoaded, status, failed: loadingFailed, load: loadConfig, save: saveConfig } = useAssistantConfig()
   const fetchApiKeys = React.useCallback(() => callJson('GET', '/api/model-access/keys'), [])
   const keyState = useModelApiKeys(fetchApiKeys)
   const selectedKey = React.useMemo(
     () => keyState.keys.find(key => key.id === config?.apiKeyId),
     [keyState.keys, config?.apiKeyId],
   )
+  const waitingForKey = !selectedKey?.key && ((!configLoaded && !loadingFailed) || (!keyState.ready && !keyState.error))
+  const waitingForKeyRef = React.useRef(waitingForKey)
+  waitingForKeyRef.current = waitingForKey
   const requestKeyRef = React.useRef<ModelApiKey | undefined>(undefined)
-  const modelState = useAssistantModels(selectedKey?.key)
+  const modelState = useAssistantModels(selectedKey?.key, waitingForKey)
   const { models, ready: modelsReady, loading: modelsLoading, error: modelsError, refresh: refreshModels } = modelState
 
   const [ui, setUi] = React.useState<UiMessage[]>([])
@@ -156,8 +160,10 @@ function AssistantPage() {
 
   const activate = React.useCallback(async () => {
     void loadConfig()
-    void refreshModels().catch(() => {})
-    if (loadedRef.current) return
+    if (loadedRef.current) {
+      if (!waitingForKeyRef.current) void refreshModels().catch(() => {})
+      return
+    }
     loadedRef.current = true
     try {
       setSessions(await loadSessions())
@@ -555,7 +561,11 @@ function mount(): void {
   if (!section) return
   section.replaceChildren()
   root = createRoot(section)
-  root.render(<AssistantPage />)
+  root.render(
+    <IslandErrorBoundary mode='page' scope='AssistantPage'>
+      <AssistantPage />
+    </IslandErrorBoundary>,
+  )
   void gatewayBase().catch(() => {})
 }
 
