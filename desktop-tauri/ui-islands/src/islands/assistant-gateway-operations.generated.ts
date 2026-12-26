@@ -2682,6 +2682,15 @@ export const GATEWAY_OPERATIONS: GatewayOperation[] = [
     "pathParams": []
   },
   {
+    "id": "post_plugins_scripts_install_archive",
+    "method": "POST",
+    "path": "/api/plugins/scripts/install-archive",
+    "label": "POST /api/plugins/scripts/install-archive",
+    "scope": "plugins",
+    "risk": "write",
+    "pathParams": []
+  },
+  {
     "id": "post_plugins_scripts_prompts",
     "method": "POST",
     "path": "/api/plugins/scripts/prompts",

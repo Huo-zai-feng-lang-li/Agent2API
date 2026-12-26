@@ -32,7 +32,7 @@ export type AttemptDetail = {
   responseAt?: unknown
   finishedAt?: unknown
   error?: unknown
-  retries?: { reason?: unknown; delayMs?: unknown }[]
+  retries?: { reason?: unknown; status?: unknown; delayMs?: unknown; error?: unknown }[]
   errorPolicy?: import('../../../../ui-shared/routing-errors-types').ErrorPolicyRecord
   notice?: unknown
   bodyBytes?: unknown
@@ -357,6 +357,11 @@ function AttemptCard({ item, index, runningReq, requestOk }: {
       {retriesOpen && retries.length > 0 ? (
         <div className='req-detail-retry-box'>
           {retries.map((retry, idx) => {
+            const reason = String(retry?.reason || '').trim()
+            const rawError = String(retry?.error ?? '').trim()
+            const retryError = rawError && rawError !== reason ? rawError : ''
+            const status = Number(retry?.status)
+            const hasStatus = retry?.status !== null && retry?.status !== undefined && Number.isFinite(status)
             const delayMs = Number(retry?.delayMs)
             const delay = Number.isFinite(delayMs) && delayMs > 0
               ? (delayMs >= 1000
@@ -364,12 +369,24 @@ function AttemptCard({ item, index, runningReq, requestOk }: {
                   : t('{n}毫秒后重试', { n: Math.round(delayMs) }))
               : ''
             return (
-              <div key={idx} className='flex items-baseline justify-between gap-2'>
-                <span className='min-w-0 break-words'>
-                  {t('第 {n} 次：{reason}', { n: idx + 1, reason: String(retry?.reason || t('未知原因')) })}
-                </span>
-                {delay ? (
-                  <span className='shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums'>{delay}</span>
+              <div key={idx} className='flex flex-col gap-1'>
+                <div className='flex items-baseline justify-between gap-2'>
+                  <span className='min-w-0 break-words'>
+                    {t('第 {n} 次：{reason}', { n: idx + 1, reason: reason || t('未知原因') })}
+                    {hasStatus ? (
+                      <span className='ml-1.5 font-mono text-[11px] text-muted-foreground tabular-nums'>
+                        {`HTTP ${String(status)}`}
+                      </span>
+                    ) : null}
+                  </span>
+                  {delay ? (
+                    <span className='shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums'>{delay}</span>
+                  ) : null}
+                </div>
+                {retryError ? (
+                  <div className='text-[11.5px] leading-snug text-destructive break-words [overflow-wrap:anywhere]'>
+                    {retryError}
+                  </div>
                 ) : null}
               </div>
             )
