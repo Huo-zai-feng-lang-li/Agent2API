@@ -107,7 +107,10 @@ function readBuildRepoWiring() {
   const workflowRepo = /repository:\s*([^\s#]+)/.exec(buildYml)?.[1] || '本仓库自建构建（build.yml 未配置派发目标）'
   const appDefaultRepo = /DEFAULT_REPO[^"]*"([^"]+)"/.exec(versionRs)?.[1] || '?'
   const pluginFallbackRepo = /FALLBACK_REPO[^"]*"([^"]+)"/.exec(pluginUpdateRs)?.[1] || '?'
-  const protoTag = /agent2api-provider-protocol\s*=\s*\{[^\n]*tag\s*=\s*"([^"]+)"/.exec(serverCargo)?.[1] || '?'
+  const protoTag = /agent2api-provider-protocol\s*=\s*\{[^\n]*tag\s*=\s*"([^"]+)"/.exec(serverCargo)?.[1]
+    || (/agent2api-provider-protocol\s*=\s*\{[^\n]*path\s*=\s*"\.\.\/protocol"/.test(serverCargo)
+      ? `内嵌 v${readCargoPackageVersion(path.join(ROOT, 'desktop-tauri/src-tauri/protocol/Cargo.toml'))}`
+      : '?')
   return { workflowRepo, appDefaultRepo, pluginFallbackRepo, protoTag }
 }
 
