@@ -1006,8 +1006,13 @@ fn refresh_daily_rollup(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::R
 /// 某个账号连续几天的读数，日期升序。
 type AccountDays = BTreeMap<NaiveDate, DayUsage>;
 
-/// 读出区间内各账号每天的读数：过完的日子来自汇总表（先补齐汇总），`now_ms` 所在的
-/// 「今天」优先看按天表（余额口径的账号只有这张表里有今天），没有再看明细现算。
+/// 读出区间内各账号每天的读数：过完的日子来自汇总表（先补齐汇总）；「今天」用明细
+/// 现算，按同一套过期拆分口径区分「使用」与「过期」。
+///
+/// 今天不再让 `account_credit_daily` 的旧行盖过快照明细：3.6.30 的余额口径桥接
+/// （`daily_credit_burn::persist_report_usage`）只认余额下降、不区分过期，会把这
+/// 类下降写成 `credit_used`。明细足够（≥2 条）时以明细为准；明细缺失或只有 1 条
+/// （partial）时仍退回按天表兜底。
 fn usage_by_day(
     conn: &rusqlite::Connection,
     start_date: NaiveDate,
@@ -1017,8 +1022,7 @@ fn usage_by_day(
     refresh_daily_rollup(conn, now_ms)?;
     let today = day_of_local(now_ms);
     let mut out: BTreeMap<String, AccountDays> = BTreeMap::new();
-    // 1) 按天表是「已算出来的结论」：过完的日子由汇总写入，今天由余额口径（`daily_credit_burn`）
-    //    在每次余额读数变化时写入。含今天，否则只回剩余余额的账号永远看不到今天。
+    // 1) 按天表是过完日子的「已算出来的结论」；今天那一行可能是旧版余额口径写的，只作兜底。
     let daily_last = end_date.min(today);
     if start_date <= daily_last {
         let mut stmt = conn.prepare_cached(
@@ -1066,11 +1070,19 @@ fn usage_by_day(
             }
         }
     }
+    // 3) 今天用明细现算：≥2 条时覆盖按天表里的今日行（包括旧版桥接写错的 credit_used），
+    //    只有 1 条时保留按天表行兜底，避免把已经开始但尚无差值的日子抹成 0。
     if start_date <= today && today <= end_date {
         let active = credit_expiry::load_day_active_accounts(conn, today)?;
         for (account_id, series) in day_series(conn, today)? {
-            let usage = daily_usage_for_series(&account_id, &series, &active, day_of_local);
-            merge_usage(&mut out, account_id, usage);
+            let mut usage = daily_usage_for_series(&account_id, &series, &active, day_of_local);
+            let Some(today_usage) = usage.remove(&today) else { continue };
+            let days = out.entry(account_id).or_default();
+            if series.len() >= 2 {
+                days.insert(today, today_usage);
+            } else {
+                days.entry(today).or_insert(today_usage);
+            }
         }
     }
     Ok(out)
@@ -2134,7 +2146,7 @@ DayUsage { credit_used, credit_expired: 0.0, resets, partial }
                 assert_eq!(out["accounts"].as_array().unwrap().len(), 1);
                 assert_eq!(out["totalCreditUsed"], 150.0);
                 assert_eq!(out["accounts"][0]["daily"].as_array().unwrap().len(), 2);
-                // 今天也优先读按天表：同一天再写明细也不叠加
+                // 今天一旦有 ≥2 条明细，就用明细按过期拆分口径现算，按天表里的旧行不再盖过它
                 write_total(conn, "wb", 100.0, at("2026-11-27", 9, 0));
                 write_total(conn, "wb", 190.0, at("2026-11-27", 9, 10));
                 let out = read(
@@ -2145,8 +2157,8 @@ DayUsage { credit_used, credit_expired: 0.0, resets, partial }
                     now,
                 );
                 assert_eq!(
-                    out["totalCreditUsed"], 30.0,
-                    "按天表那一行优先，明细不再叠加"
+                    out["totalCreditUsed"], 90.0,
+                    "今天有明细后按明细现算，不叠加按天表旧行"
                 );
                 // 没有明细、只有按天表时，firstSnapshotAt 取按天表最早一天
                 conn.execute("DELETE FROM account_credit_snapshots", [])
@@ -2155,6 +2167,64 @@ DayUsage { credit_used, credit_expired: 0.0, resets, partial }
                     first_credit_data_ts(conn).unwrap(),
                     day_start(day("2026-11-26"))
                 );
+            })
+            .expect("库不可用");
+        }
+
+        #[test]
+        fn today_ignores_stale_daily_row_when_balance_drop_is_expired_bonus() {
+            let (db, _guard) =
+                crate::server::db::test_temp::TempDb::open("credit-snapshots-today-expiry");
+            let now = at("2026-12-28", 13, 0);
+            db.with(|conn| {
+                ensure_schema(conn).unwrap();
+                // 复现 2026-12-28 Loomy / AutoClaw：当天 0 请求，每日赠送积分 5000 归零，
+                // 旧版 daily_credit_burn 桥接把余额下降写成了按天表 used=5000。
+                write_daily(conn, "loomy-1", "2026-12-28", 5000.0, 0, 2);
+                let before = json!({
+                    "available": 21000.0,
+                    "unit": "积分",
+                    "credits": [
+                        {"name": "永久积分", "remain": 16000.0},
+                        {"name": "每日赠送积分", "remain": 5000.0}
+                    ]
+                });
+                let after = json!({
+                    "available": 16000.0,
+                    "unit": "积分",
+                    "credits": [
+                        {"name": "永久积分", "remain": 16000.0},
+                        {"name": "每日赠送积分", "remain": 0.0}
+                    ]
+                });
+                write_snapshots_with_usage(
+                    conn,
+                    "loomy-1",
+                    &extract_wallets(&before),
+                    Some(&before),
+                    at("2026-12-28", 10, 59),
+                )
+                .unwrap();
+                write_snapshots_with_usage(
+                    conn,
+                    "loomy-1",
+                    &extract_wallets(&after),
+                    Some(&after),
+                    at("2026-12-28", 11, 14),
+                )
+                .unwrap();
+
+                let out = read(
+                    conn,
+                    &names(&[("loomy-1", "Loomy")]),
+                    day("2026-12-28"),
+                    day("2026-12-28"),
+                    now,
+                );
+                assert_eq!(out["totalCreditUsed"], 0.0, "无请求的赠送积分归零不算消耗");
+                assert_eq!(out["totalCreditExpired"], 5000.0, "应归入过期积分");
+                assert_eq!(out["accounts"][0]["creditUsed"].as_f64(), Some(0.0));
+                assert_eq!(out["accounts"][0]["creditExpired"].as_f64(), Some(5000.0));
             })
             .expect("库不可用");
         }

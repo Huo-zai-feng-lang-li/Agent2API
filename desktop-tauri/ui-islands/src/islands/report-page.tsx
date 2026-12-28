@@ -519,6 +519,12 @@ function ReportPage() {
         ) : null}
       </div>
 
+      {/* ── 积分消耗（按账号 × 天的实测积分，位于用量分布之上；老版本后端没有这个接口时整卡不显示）── */}
+      {credit.report || credit.error ? (
+        <CreditPanel report={credit.report} error={credit.error} loading={creditLoading ? loadingBlock : null}
+          badge={renderAccountBadge} resolveLabel={resolveCreditLabel} />
+      ) : null}
+
       <ReportUsageDonuts
         models={modelList}
         providers={providerList}
@@ -543,12 +549,6 @@ function ReportPage() {
           dates={summaryDates}
           origin={summaryOrigin}
         />
-      ) : null}
-
-      {/* ── 积分消耗（按账号 × 天的实测积分，位于调用来源透视之后；老版本后端没有这个接口时整卡不显示）── */}
-      {credit.report || credit.error ? (
-        <CreditPanel report={credit.report} error={credit.error} loading={creditLoading ? loadingBlock : null}
-          badge={renderAccountBadge} resolveLabel={resolveCreditLabel} />
       ) : null}
       </div>
     </>
