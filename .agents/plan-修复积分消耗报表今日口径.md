@@ -47,7 +47,7 @@
   - `desktop-tauri/ui-islands/src/islands/report-page.tsx`（积分消耗卡片移至用量分布上方）
 - 部署后无需手工清库：`usage_by_day` 今天改用明细现算，库里今天被旧桥接写错的按天行会被直接忽略；
   过了零点 `refresh_daily_rollup` 用快照 `INSERT OR REPLACE` 重算当天行。
-- 副机 ZK-FUJI 仍运行 3.7.12，待升级到 3.7.13 后页面生效。
+- 副机 ZK-FUJI 已升级到 3.7.13 并校验通过（服务 PID 93488、`/api/panel/status` `version=3.7.13`、`/health` 200、安装 exe 与 UI 文件均对齐 Release/tag，升级前备份 `C:\Agent2API\backup-20261228-175140`）。
 
 ## 未包含（后续可选）
 
