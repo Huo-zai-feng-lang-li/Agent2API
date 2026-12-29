@@ -32,13 +32,13 @@ export const RankPanel = React.memo(function RankPanel({ panelId, listId, labelI
         {shown.length ? shown.map((row, index) => <div className='report-rank-row' data-tip={row.tip} key={row.key}>
           <span className='report-rank-order'>{String(index + 1).padStart(2, '0')}</span>
           <div className='report-rank-name'>
-            <span title={row.full}>{row.name}</span>
+            <span>{row.name}</span>
             {row.mergedSources ? <span className='report-merged-count'>{t('含 {n} 项', { n: formatInt(row.mergedSources.length) })}</span> : null}
             {badge?.(row)}
           </div>
           <Meter value={Number.parseFloat(row.barWidth) || 0} className='report-rank-meter'
             trackClassName='report-rank-track' indicatorClassName='report-rank-fill' aria-label={row.full} />
-          <strong className='report-rank-amount' title={row.tokensText}>
+          <strong className='report-rank-amount'>
             {row.tokensText}
             {row.costUsd > 0 ? <small className='report-rank-cost'>{formatCost(row.costUsd, pricing.currency, pricing.exchangeRate)}</small> : null}
           </strong>

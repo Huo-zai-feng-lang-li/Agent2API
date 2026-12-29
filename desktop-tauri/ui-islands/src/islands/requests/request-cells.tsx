@@ -283,7 +283,6 @@ function UnifiedStatusProcessCell({ entry }: { entry: RequestEntry }) {
         className={`req-dot-status req-dot-btn ${tone} req-hover-tag`}
         data-req-hover='chain'
         data-req-id={identity}
-        title={tip}
         onClick={stopRowClick}
       >
         <span className='req-dot is-pulse' aria-hidden='true' />

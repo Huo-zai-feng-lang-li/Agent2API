@@ -62,5 +62,5 @@ export function ProviderBadge({ accountId, provider: rowProvider, providerLabel:
   const text = suffix && !rawLabel.includes(suffix) && !displayLabel.includes(suffix)
     ? `${displayLabel} ${suffix}`
     : displayLabel
-  return <Badge variant='outline' shape='tag' className={`pbadge p-${provider}`} title={t('提供商：{text}', { text })}>{text}</Badge>
+  return <Badge variant='outline' shape='tag' className={`pbadge p-${provider}`}>{text}</Badge>
 }

@@ -191,7 +191,7 @@ function Frame() {
   }, [])
   const brandInner = <>
     <div className='brand-logo'><BrandLogo branding={branding} size={32} /></div>
-    <div className='brand-text min-w-0'><h1 className='truncate' title={branding.displayName}>{branding.displayName}</h1></div>
+    <div className='brand-text min-w-0'><h1 className='truncate'>{branding.displayName}</h1></div>
   </>
   const sidebar = <Sidebar className='sidebar'>
     <SidebarHeader className='brand'>

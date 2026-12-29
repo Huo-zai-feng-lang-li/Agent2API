@@ -215,7 +215,7 @@ function AllWindowsTooltipBoard({
               const exact = model.resetsAt !== null ? exactResetLabel(model.resetsAt) : ''
               return (
                 <div key={model.id} className='usage-window-board-model-row'>
-                  <span className='usage-window-board-mname' title={model.name}>{model.name}</span>
+                  <span className='usage-window-board-mname'>{model.name}</span>
                   <span className={`usage-window-board-val ${model.tone}`}>{model.percentText || model.view}</span>
                   <span className={`usage-window-board-cd ${!reset ? 'muted' : reset.overdue ? 'muted' : model.tone}`}>
                     {reset ? reset.short : '—'}

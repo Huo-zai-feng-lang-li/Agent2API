@@ -86,7 +86,7 @@ function Breakdown({ rows, total, label, requests = false }: { rows: ModelSlice[
     <div className='report-tooltip-section-title'><span>{label} · {t('{n} 项', { n: formatInt(rows.length) })}</span>
       <span>{requests ? t('请求数') : t('Token')}</span><span>{t('占比')}</span></div>
     {ordered.slice(0, 8).map(row => <div className='report-tooltip-model' key={row.name}>
-      <span className='report-tooltip-name' title={row.name}><i style={{ background: row.fill }} /><span>{row.name}</span></span>
+      <span className='report-tooltip-name'><i style={{ background: row.fill }} /><span>{row.name}</span></span>
       {value(row.tokens)}<small>{share(row.tokens)}</small>
     </div>)}
     {rest.length ? <div className='report-tooltip-model report-tooltip-rest'>

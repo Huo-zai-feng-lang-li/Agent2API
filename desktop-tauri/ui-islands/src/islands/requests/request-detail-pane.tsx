@@ -802,7 +802,7 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
                 <div className='req-detail-kpi-card'>
                   <span className='req-detail-kpi-label'>{t('预估费用')}</span>
                   <span className='req-detail-kpi-value'>{costMain}</span>
-                  {costSub ? <span className='req-detail-kpi-sub' title={costSub}>{costSub}</span> : null}
+                  {costSub ? <span className='req-detail-kpi-sub'>{costSub}</span> : null}
                 </div>
               }
             />
@@ -832,7 +832,7 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
               <div className='req-detail-kpi-card'>
                 <span className='req-detail-kpi-label'>{t('总耗时')}</span>
                 <span className={cn('req-detail-kpi-value', durMain === '—' && 'is-muted')}>{durMain}</span>
-                {durSub ? <span className='req-detail-kpi-sub' title={durSub}>{durSub}</span> : null}
+                {durSub ? <span className='req-detail-kpi-sub'>{durSub}</span> : null}
               </div>
             }
           />
