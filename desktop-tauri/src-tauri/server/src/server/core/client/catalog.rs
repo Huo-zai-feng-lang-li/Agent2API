@@ -9,9 +9,9 @@ pub struct BuiltinClient {
     pub products: &'static [&'static str],
     /// 该客户端一份**代表性**的 User-Agent 取值（账号级自定义 UA 的预置项）。
     ///
-    /// 取值优先用真实抓包（Claude Code / Codex / ZCode / Copilot / Cursor /
-    /// OpenCode / Kimi Code / DeepSeek Harness / Magpie / Hermes / Cherry
-    /// Studio / WorkBuddy），拿不到实测的少数几家退化成产品标识 + `1.0`。
+    /// 取值优先用真实抓包或官方当前发布版本（最近一次核对：2027-01-02，来源
+    /// npm registry / GitHub Releases / 官方下载接口），拿不到实测的少数几家
+    /// 退化成产品标识 + `1.0`。
     /// 它只是「一键填入」的起点，用户可以在输入框里改成任意版本号 ——
     /// 上游的 UA 白名单通常只校验产品名，不校验版本。
     pub ua: &'static str,
@@ -20,29 +20,29 @@ pub struct BuiltinClient {
 /// 顺序即界面顺序：Claude Code / Codex / ZCode 是绝大多数用户要冒充的前三个，
 /// 固定排在最前；其余按名字排，新增一家插到尾部即可。
 pub const CLIENTS: &[BuiltinClient] = &[
-    BuiltinClient { id: "claude-code", name: "Claude Code", value: "Claude Code", products: &["claude-cli", "claude-code"], ua: "claude-cli/2.1.296 (external, cli)" },
-    BuiltinClient { id: "codex", name: "Codex", value: "Codex", products: &["codex desktop", "codex_vscode", "codex-tui", "codex_cli_rs", "codex-cli", "codex"], ua: "codex_cli_rs/0.160.1 (Windows 10.0.26100; x86_64)" },
-    BuiltinClient { id: "zcode", name: "ZCode", value: "ZCode", products: &["zcode"], ua: "ZCode/3.10.1" },
+    BuiltinClient { id: "claude-code", name: "Claude Code", value: "Claude Code", products: &["claude-cli", "claude-code"], ua: "claude-cli/2.1.358 (external, cli)" },
+    BuiltinClient { id: "codex", name: "Codex", value: "Codex", products: &["codex desktop", "codex_vscode", "codex-tui", "codex_cli_rs", "codex-cli", "codex"], ua: "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64)" },
+    BuiltinClient { id: "zcode", name: "ZCode", value: "ZCode", products: &["zcode"], ua: "ZCode/4.0.0" },
     BuiltinClient { id: "github-copilot", name: "GitHub Copilot", value: "GitHub Copilot", products: &["githubcopilotchat", "github-copilot", "copilot"], ua: "GitHubCopilotChat/0.68.0" },
-    BuiltinClient { id: "cherry-studio", name: "Cherry Studio", value: "CherryStudio", products: &["cherrystudio", "cherry-studio"], ua: "CherryStudio/1.5" },
+    BuiltinClient { id: "cherry-studio", name: "Cherry Studio", value: "CherryStudio", products: &["cherrystudio", "cherry-studio"], ua: "CherryStudio/2.2.12" },
     BuiltinClient { id: "dsh", name: "DeepSeek Harness", value: "deepseek-harness", products: &["deepseek-harness"], ua: "deepseek-harness/0.3.1" },
-    BuiltinClient { id: "magpie", name: "Magpie", value: "Magpie", products: &["magpie", "magpie-router", "magpie-vision", "magpie-search", "magpie-image"], ua: "magpie/0.1.983" },
-    BuiltinClient { id: "hermes", name: "Hermes Agent", value: "Hermes Agent", products: &["hermes", "hermesagent", "hermes-agent"], ua: "hermes-agent/0.12" },
+    BuiltinClient { id: "magpie", name: "Magpie", value: "Magpie", products: &["magpie", "magpie-router", "magpie-vision", "magpie-search", "magpie-image"], ua: "magpie/0.1.8258" },
+    BuiltinClient { id: "hermes", name: "Hermes Agent", value: "Hermes Agent", products: &["hermes", "hermesagent", "hermes-agent"], ua: "hermes-agent/1.1.3" },
     BuiltinClient { id: "hindsight", name: "Hindsight", value: "Hindsight", products: &["hindsight"], ua: "hindsight/1.0" },
-    BuiltinClient { id: "cline", name: "Cline", value: "Cline", products: &["cline", "cline-cli"], ua: "Cline/1.0" },
-    BuiltinClient { id: "cursor", name: "Cursor", value: "Cursor", products: &["cursor", "cursor-agent"], ua: "Cursor/3.23.12" },
-    BuiltinClient { id: "opencode", name: "OpenCode", value: "OpenCode", products: &["opencode"], ua: "opencode/1.4.0" },
+    BuiltinClient { id: "cline", name: "Cline", value: "Cline", products: &["cline", "cline-cli"], ua: "Cline/3.0.77" },
+    BuiltinClient { id: "cursor", name: "Cursor", value: "Cursor", products: &["cursor", "cursor-agent"], ua: "Cursor/3.37.16" },
+    BuiltinClient { id: "opencode", name: "OpenCode", value: "OpenCode", products: &["opencode"], ua: "opencode/2.7.0" },
     BuiltinClient { id: "workbuddy", name: "WorkBuddy", value: "WorkBuddy", products: &["workbuddy", "workbuddy-ai"], ua: "WorkBuddy/5.9.2 WorkBuddy/5.9.2 CLI/2.165.0" },
     BuiltinClient { id: "codebuddy", name: "CodeBuddy", value: "CodeBuddy", products: &["codebuddy", "codebuddy-code"], ua: "CodeBuddy/1.0" },
-    BuiltinClient { id: "kimi-code", name: "Kimi Code", value: "Kimi Code", products: &["kimicli", "kimi-code-cli", "kimi-cli", "kimi-code"], ua: "kimi-code-cli/2.4.1" },
-    BuiltinClient { id: "zed", name: "Zed", value: "Zed", products: &["zed"], ua: "Zed/1.0" },
-    BuiltinClient { id: "crush", name: "Crush", value: "Crush", products: &["crush"], ua: "crush/0.85.0" },
-    BuiltinClient { id: "qwen-code", name: "Qwen Code", value: "Qwen Code", products: &["qwencode", "qwen-code"], ua: "QwenCode/0.5.0" },
+    BuiltinClient { id: "kimi-code", name: "Kimi Code", value: "Kimi Code", products: &["kimicli", "kimi-code-cli", "kimi-cli", "kimi-code"], ua: "kimi-code-cli/2.12.0" },
+    BuiltinClient { id: "zed", name: "Zed", value: "Zed", products: &["zed"], ua: "Zed/1.33.0" },
+    BuiltinClient { id: "crush", name: "Crush", value: "Crush", products: &["crush"], ua: "crush/1.2.1" },
+    BuiltinClient { id: "qwen-code", name: "Qwen Code", value: "Qwen Code", products: &["qwencode", "qwen-code"], ua: "QwenCode/0.36.1" },
     BuiltinClient { id: "factory-droid", name: "Factory Droid", value: "Factory Droid", products: &["factory-cli"], ua: "factory-cli/1.0" },
-    BuiltinClient { id: "goose", name: "Goose", value: "Goose", products: &["goose"], ua: "goose/1.0" },
+    BuiltinClient { id: "goose", name: "Goose", value: "Goose", products: &["goose"], ua: "goose/1.64.0" },
     BuiltinClient { id: "antigravity", name: "Antigravity", value: "Antigravity", products: &["antigravity"], ua: "Antigravity/1.0" },
-    BuiltinClient { id: "gemini-cli", name: "Gemini CLI", value: "Gemini CLI", products: &["geminicli", "gemini-cli"], ua: "GeminiCLI/0.1.0" },
-    BuiltinClient { id: "claude-desktop", name: "Claude Desktop", value: "Claude Desktop", products: &["claude-desktop"], ua: "claude-cli/2.1.296 (external, claude-desktop)" },
+    BuiltinClient { id: "gemini-cli", name: "Gemini CLI", value: "Gemini CLI", products: &["geminicli", "gemini-cli"], ua: "GeminiCLI/0.74.1" },
+    BuiltinClient { id: "claude-desktop", name: "Claude Desktop", value: "Claude Desktop", products: &["claude-desktop"], ua: "claude-cli/2.1.358 (external, claude-desktop)" },
 ];
 
 pub const DECLARATION_HEADER: &str = "x-agent2api-client";
